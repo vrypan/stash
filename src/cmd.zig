@@ -495,8 +495,8 @@ fn cmdCat(allocator: Allocator, command: *const cli.Command) !u8 {
     const selected = try selectCatMetas(allocator, &s, list_opts, refs_slice, filters.items, reverse);
 
     if (!headers and !json and !use_lines) {
-        const stdout = runtime.stdoutWriter();
-        for (selected.items) |*meta| try s.catId(allocator, meta.id, stdout);
+        var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &.{});
+        for (selected.items) |*meta| try s.catId(allocator, meta.id, &stdout.interface);
         return 0;
     }
 
@@ -886,10 +886,13 @@ fn confirmationAnswer(input: []const u8) bool {
 
 fn confirmRemoval(allocator: Allocator, items: []const Meta) !bool {
     if (items.len == 0) return false;
-    const out = runtime.stderrWriter();
+    var err_buf: [8192]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(runtime.process_io, &err_buf);
+    const out = &stderr.interface;
     const selection = MetaSelection{};
     try display.printLsTable(allocator, out, items, .short, .ls, false, false, .none, false, true, false, 0, true, &selection);
     try out.print("Remove {d} {s}? [y/N] ", .{ items.len, if (items.len == 1) "entry" else "entries" });
+    try stderr.flush();
     var buf: [16]u8 = undefined;
     const n = try runtime.fileRead(std.Io.File.stdin(), &buf);
     return confirmationAnswer(buf[0..n]);
@@ -1010,7 +1013,8 @@ fn cmdAttr(allocator: Allocator, command: *const cli.Command) !u8 {
 fn cmdAttrs(allocator: Allocator, command: *const cli.Command) !u8 {
     const key: ?[]const u8 = if (command.positionals().len == 1) command.positionals()[0] else null;
     const count = command.enabled("count");
-    const items = try store.visibleList(allocator);
+    const s = try store.Store.open(allocator, .{});
+    const items = try s.list(allocator, .{ .pocket = store.activePocket(allocator) });
     var counts = std.StringHashMap(usize).init(allocator);
     if (items.items.len > 0) {
         const cap: u32 = @intCast(@min(items.items.len, if (key != null) items.items.len else 64));
@@ -1103,10 +1107,13 @@ fn cmdRm(allocator: Allocator, command: *const cli.Command) !u8 {
     const after_ref = command.getValue([]const u8, "after");
     const force = command.enabled("force");
 
+    const s = try store.Store.open(allocator, .{});
+    const list_opts = store.ListOptions{ .pocket = store.activePocket(allocator) };
+
     if (before_ref != null and after_ref != null) return error.InvalidArgument;
     if (filters.items.len > 0) {
         if (refs_slice.len > 0 or before_ref != null or after_ref != null) return error.InvalidArgument;
-        const items = try store.visibleList(allocator);
+        const items = try s.list(allocator, list_opts);
         var matched: std.ArrayList(Meta) = .empty;
         for (items.items) |meta| if (matchesFilters(&meta, filters.items)) try matched.append(allocator, meta);
         if (!try requireConfirmation(allocator, matched.items, force)) return 0;
@@ -1117,9 +1124,8 @@ fn cmdRm(allocator: Allocator, command: *const cli.Command) !u8 {
     }
     if (before_ref) |reference| {
         if (refs_slice.len > 0) return error.InvalidArgument;
-        const s = try store.Store.open(allocator, .{});
         const items = try s.query(allocator, .{
-            .list = .{ .pocket = store.activePocket(allocator) },
+            .list = list_opts,
             .before = reference,
         });
         if (!try requireConfirmation(allocator, items.items, force)) return 0;
@@ -1130,9 +1136,8 @@ fn cmdRm(allocator: Allocator, command: *const cli.Command) !u8 {
     }
     if (after_ref) |reference| {
         if (refs_slice.len > 0) return error.InvalidArgument;
-        const s = try store.Store.open(allocator, .{});
         const items = try s.query(allocator, .{
-            .list = .{ .pocket = store.activePocket(allocator) },
+            .list = list_opts,
             .after = reference,
         });
         if (!try requireConfirmation(allocator, items.items, force)) return 0;
@@ -1143,10 +1148,10 @@ fn cmdRm(allocator: Allocator, command: *const cli.Command) !u8 {
     }
     if (refs_slice.len == 0) return error.InvalidArgument;
     if (refs_slice.len == 1) {
-        try store.removeId(allocator, try store.resolve(allocator, refs_slice[0]));
+        try store.removeId(allocator, try s.resolve(allocator, refs_slice[0], list_opts));
         return 0;
     }
-    var remaining = try store.visibleList(allocator);
+    var remaining = try s.list(allocator, list_opts);
     var to_remove: std.ArrayList([]const u8) = .empty;
     for (refs_slice) |r| {
         const idx = try store.resolveInItemsIndex(allocator, remaining.items, r);

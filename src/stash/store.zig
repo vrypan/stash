@@ -132,7 +132,7 @@ pub const Store = struct {
         try self.writeMeta(allocator, id, &meta);
     }
 
-    pub fn catId(self: *const Store, allocator: Allocator, id: []const u8, writer: anytype) !void {
+    pub fn catId(self: *const Store, allocator: Allocator, id: []const u8, writer: *std.Io.Writer) !void {
         var file = try runtime.cwd().openFile(runtime.process_io, try self.dataPath(allocator, id), .{});
         defer file.close(runtime.process_io);
         var buf: [262144]u8 = undefined;
@@ -150,7 +150,7 @@ pub const Store = struct {
         start_line: usize,
         end_line: ?usize,
         line_numbers: bool,
-        writer: anytype,
+        writer: *std.Io.Writer,
     ) !void {
         var file = try runtime.cwd().openFile(runtime.process_io, try self.dataPath(allocator, id), .{});
         defer file.close(runtime.process_io);
@@ -836,12 +836,6 @@ pub fn removeIds(allocator: Allocator, ids: []const []const u8) !void {
     }
 }
 
-pub fn visibleList(allocator: Allocator) !std.ArrayList(Meta) {
-    const pocket = activePocket(allocator);
-    const s = try Store.open(allocator, .{});
-    return s.list(allocator, .{ .pocket = pocket });
-}
-
 fn listWithPaths(allocator: Allocator, p: *const Paths, pocket: ?[]const u8) !std.ArrayList(Meta) {
     return listWithPathsLimit(allocator, p, pocket, null);
 }
@@ -1232,7 +1226,7 @@ fn writeListCache(allocator: Allocator, p: *const Paths, items: []const Meta) !v
     } else |_| {}
 }
 
-fn writeCacheMeta(writer: anytype, meta: *const Meta) !void {
+fn writeCacheMeta(writer: *std.Io.Writer, meta: *const Meta) !void {
     try writeCacheBytes(writer, meta.id);
     try writeCacheBytes(writer, meta.ts);
     try writeCacheI64(writer, meta.size);
@@ -1293,26 +1287,21 @@ const CacheReader = struct {
     }
 };
 
-fn writeCacheU32(writer: anytype, value: u32) !void {
+fn writeCacheU32(writer: *std.Io.Writer, value: u32) !void {
     var buf: [4]u8 = undefined;
     std.mem.writeInt(u32, &buf, value, .little);
     try writer.writeAll(&buf);
 }
 
-fn writeCacheI64(writer: anytype, value: i64) !void {
+fn writeCacheI64(writer: *std.Io.Writer, value: i64) !void {
     var buf: [8]u8 = undefined;
     std.mem.writeInt(i64, &buf, value, .little);
     try writer.writeAll(&buf);
 }
 
-fn writeCacheBytes(writer: anytype, value: []const u8) !void {
+fn writeCacheBytes(writer: *std.Io.Writer, value: []const u8) !void {
     try writeCacheU32(writer, @intCast(value.len));
     try writer.writeAll(value);
-}
-
-pub fn resolve(allocator: Allocator, input: []const u8) ![]u8 {
-    const s = try Store.open(allocator, .{});
-    return s.resolve(allocator, input, .{ .pocket = activePocket(allocator) });
 }
 
 pub fn resolveInItemsIndex(allocator: Allocator, items: []const Meta, input: []const u8) !usize {
@@ -1390,7 +1379,7 @@ fn writeMetaFile(allocator: Allocator, path: []const u8, meta: *const Meta) !voi
     try output.flush();
 }
 
-fn writeMetaLines(allocator: Allocator, writer: anytype, meta: *const Meta) !void {
+fn writeMetaLines(allocator: Allocator, writer: *std.Io.Writer, meta: *const Meta) !void {
     try writeAttrLine(allocator, writer, "id", meta.id);
     try writeAttrLine(allocator, writer, "ts", meta.ts);
     // Use a stack buffer for the size line; i64 is at most 20 digits + "size=\n" = 27 bytes
@@ -1401,7 +1390,7 @@ fn writeMetaLines(allocator: Allocator, writer: anytype, meta: *const Meta) !voi
     for (meta.attrs.items) |item| try writeAttrLine(allocator, writer, item.key, item.value);
 }
 
-fn writeAttrLine(allocator: Allocator, writer: anytype, key: []const u8, value: []const u8) !void {
+fn writeAttrLine(allocator: Allocator, writer: *std.Io.Writer, key: []const u8, value: []const u8) !void {
     _ = allocator;
     try writeEscapedAttr(writer, key);
     try writer.writeByte('=');
@@ -1457,7 +1446,7 @@ fn splitAttrLine(line: []const u8) ?usize {
     return null;
 }
 
-fn writeEscapedAttr(writer: anytype, value: []const u8) !void {
+fn writeEscapedAttr(writer: *std.Io.Writer, value: []const u8) !void {
     var start: usize = 0;
     for (value, 0..) |b, i| {
         const esc: ?[]const u8 = switch (b) {
@@ -1644,22 +1633,11 @@ test "splitAttrLine finds the unescaped equals sign" {
 }
 
 test "writeEscapedAttr and unescapeAttr round-trip special characters" {
-    const allocator = testing.allocator;
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(allocator);
-    const writer = struct {
-        list: *std.ArrayList(u8),
-        alloc: std.mem.Allocator,
-        pub fn writeAll(self: @This(), data: []const u8) !void {
-            try self.list.appendSlice(self.alloc, data);
-        }
-        pub fn writeByte(self: @This(), b: u8) !void {
-            try self.list.append(self.alloc, b);
-        }
-    }{ .list = &buf, .alloc = allocator };
+    var buf: [64]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
     const original = "a=b\\c\nd\te";
-    try writeEscapedAttr(writer, original);
-    const round_tripped = try unescapeAttr(buf.items);
+    try writeEscapedAttr(&writer, original);
+    const round_tripped = try unescapeAttr(writer.buffered());
     try testing.expectEqualStrings(original, round_tripped);
 }
 

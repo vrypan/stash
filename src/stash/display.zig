@@ -19,7 +19,7 @@ pub fn attrValue(meta: *const Meta, key: []const u8, include_preview: bool) ?[]c
     return meta.attr(key);
 }
 
-pub fn printAttrJson(writer: anytype, meta: *const Meta, keys: []const []const u8, include_preview: bool) !void {
+pub fn printAttrJson(writer: *std.Io.Writer, meta: *const Meta, keys: []const []const u8, include_preview: bool) !void {
     try writer.writeAll("{\n");
     var first = true;
     if (keys.len == 0) {
@@ -38,7 +38,7 @@ pub fn printAttrJson(writer: anytype, meta: *const Meta, keys: []const []const u
     try writer.writeAll("\n}\n");
 }
 
-fn jsonField(writer: anytype, first: *bool, key: []const u8, value: []const u8) !void {
+fn jsonField(writer: *std.Io.Writer, first: *bool, key: []const u8, value: []const u8) !void {
     try writer.writeAll(if (first.*) "  " else ",\n  ");
     first.* = false;
     try printJsonString(writer, key);
@@ -48,7 +48,7 @@ fn jsonField(writer: anytype, first: *bool, key: []const u8, value: []const u8) 
 
 pub fn printLsTable(
     allocator: Allocator,
-    out: anytype,
+    out: *std.Io.Writer,
     items: []const Meta,
     id_mode: IdMode,
     date_mode: ?DateMode,
@@ -287,7 +287,7 @@ pub fn printLsTable(
     }
 }
 
-pub fn printLsJson(allocator: Allocator, out: anytype, items: []const Meta, date_mode: DateMode) !void {
+pub fn printLsJson(allocator: Allocator, out: *std.Io.Writer, items: []const Meta, date_mode: DateMode) !void {
     _ = allocator;
     var now_cache: ?DateNow = null;
     var date_buf: [32]u8 = undefined;
@@ -315,7 +315,7 @@ pub fn printLsJson(allocator: Allocator, out: anytype, items: []const Meta, date
     try out.writeAll("\n]\n");
 }
 
-pub fn printLsFormat(allocator: Allocator, out: anytype, items: []const Meta, format: []const u8, width: usize) !void {
+pub fn printLsFormat(allocator: Allocator, out: *std.Io.Writer, items: []const Meta, format: []const u8, width: usize) !void {
     const line_width = resolveLineWidth(width);
     var now_cache: ?DateNow = null;
     var line: std.ArrayList(u8) = .empty;
@@ -430,7 +430,7 @@ fn appendFmt(allocator: Allocator, line: *std.ArrayList(u8), comptime fmt: []con
     try line.appendSlice(allocator, formatted);
 }
 
-fn jsonFieldIndented(writer: anytype, first: *bool, key: []const u8, value: []const u8) !void {
+fn jsonFieldIndented(writer: *std.Io.Writer, first: *bool, key: []const u8, value: []const u8) !void {
     if (first.*) {
         first.* = false;
     } else {
@@ -547,7 +547,7 @@ fn appendStyledLeft(allocator: Allocator, line: *std.ArrayList(u8), value: []con
     try appendColorEnd(allocator, line, enabled);
 }
 
-fn writeLine(writer: anytype, line: []const u8, width: ?usize) !void {
+fn writeLine(writer: *std.Io.Writer, line: []const u8, width: ?usize) !void {
     try writeRawLine(writer, line, width);
     try writer.writeByte('\n');
 }
@@ -575,7 +575,7 @@ fn ansiPrefixEnd(value: []const u8, width: usize) struct { end: usize, needs_res
     return .{ .end = i, .needs_reset = visible >= width and saw_ansi };
 }
 
-fn writeRawLine(writer: anytype, line: []const u8, width: ?usize) !void {
+fn writeRawLine(writer: *std.Io.Writer, line: []const u8, width: ?usize) !void {
     if (width) |w| {
         const res = ansiPrefixEnd(line, w);
         if (res.end > 0) try writer.writeAll(line[0..res.end]);
@@ -637,13 +637,13 @@ fn parseTsParts(ts: []const u8) ?DateParts {
     };
 }
 
-fn formatUnitSize(buf: anytype, n: i64, unit: i64, suffix: u8) []const u8 {
+fn formatUnitSize(buf: []u8, n: i64, unit: i64, suffix: u8) []const u8 {
     const num: i128 = @as(i128, n) * 10 + @divTrunc(@as(i128, unit), 2);
     const tenths: i64 = @intCast(@divTrunc(num, unit));
     return std.fmt.bufPrint(buf, "{d}.{d}{c}", .{ @divTrunc(tenths, 10), @mod(tenths, 10), suffix }) catch "";
 }
 
-fn humanSizeBuf(buf: anytype, n: i64) []const u8 {
+fn humanSizeBuf(buf: []u8, n: i64) []const u8 {
     if (n < 1024) return std.fmt.bufPrint(buf, "{}B", .{n}) catch "";
     if (n < 1024 * 1024) return formatUnitSize(buf, n, 1024, 'K');
     if (n < 1024 * 1024 * 1024) return formatUnitSize(buf, n, 1024 * 1024, 'M');
@@ -660,7 +660,7 @@ fn escapedByte(b: u8) ?[]const u8 {
     };
 }
 
-pub fn printEscapedDisplay(writer: anytype, value: []const u8) !void {
+pub fn printEscapedDisplay(writer: *std.Io.Writer, value: []const u8) !void {
     var start: usize = 0;
     for (value, 0..) |b, i| {
         if (escapedByte(b)) |s| {
@@ -690,7 +690,7 @@ fn escapedDisplayAlloc(allocator: Allocator, value: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-pub fn printJsonString(writer: anytype, value: []const u8) !void {
+pub fn printJsonString(writer: *std.Io.Writer, value: []const u8) !void {
     try writer.writeByte('"');
     var start: usize = 0;
     for (value, 0..) |b, i| {
