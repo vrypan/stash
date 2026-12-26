@@ -15,6 +15,8 @@ This directory contains the main `stash` documentation.
 
 - [examples.md](examples.md)
   Longer end-to-end examples.
+- [demos/](demos/)
+  Recorded terminal demos (`stash.gif`, `words.gif`) and VHS tapes.
 - [stash-config-files.md](stash-config-files.md)
   Snapshot config files before editing them, compare them later, and restore them if needed.
 - [stash-vs-tee.md](stash-vs-tee.md)

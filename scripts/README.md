@@ -69,7 +69,7 @@ Wraps the local `stash` binary and records a `type` attribute using the system
 After you add it to your path:
 
 ```bash
-$ ./scripts/stash-push-type demos/words.gif
+$ ./scripts/stash-push-type docs/demos/words.gif
 01knj60kt6mxyjvehm647y0yb8
 
 $ stash attr @1
