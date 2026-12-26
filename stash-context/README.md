@@ -13,7 +13,9 @@ Everything is stored in a dedicated shared agent store (`~/.local/share/stash-ag
 
 Instead of a harness-specific install script, let your agent install it using [INSTALL.md](INSTALL.md). Paste this into any coding agent:
 
-> Read `stash-context/INSTALL.md` and install `stash-context` for this harness.
+> Read `https://raw.githubusercontent.com/vrypan/stash/main/stash-context/INSTALL.md` and install `stash-context` for this harness.
+
+*(If you have a local clone of this repo, you can point your agent at `stash-context/INSTALL.md` instead.)*
 
 The agent will place `SKILL.md` in its native skills directory, optionally install `stash-transcript` on `PATH` and wire a pre-compaction hook if supported, and run an isolated smoke test.
 

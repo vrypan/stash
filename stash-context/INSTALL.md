@@ -1,6 +1,8 @@
 # Installing `stash-context` (Agent Setup Prompt)
 
-Hand this file to your coding agent (e.g., *"Read `stash-context/INSTALL.md` and install `stash-context` for this harness"*).
+Hand this URL (or local file) to your coding agent:
+
+> Read `https://raw.githubusercontent.com/vrypan/stash/main/stash-context/INSTALL.md` and install `stash-context` for this harness.
 
 ---
 
@@ -17,7 +19,10 @@ All entries use a dedicated shared agent store (`STASH_AGENTS_DIR`, default `~/.
 
 ### 2. Install the skill
 
-Locate `SKILL.md` in the same directory as this file (`stash-context/SKILL.md`) and install it as the `stash-context` skill using your harness's native skills convention:
+Get `SKILL.md` from the same directory as this file, or fetch it from:
+`https://raw.githubusercontent.com/vrypan/stash/main/stash-context/SKILL.md`
+
+Install it as the `stash-context` skill using your harness's native skills convention:
 
 - Use your harness's standard user-level skills directory (for example, `~/.agents/skills/stash-context/SKILL.md`, `~/.claude/skills/stash-context/SKILL.md`, `~/.gemini/skills/stash-context/SKILL.md`, or the equivalent for your harness).
 - If your harness uses a different rules/instructions mechanism instead of `SKILL.md`, adapt it accordingly and tell the user where you placed it.
@@ -29,7 +34,7 @@ Ask the user whether they also want **automatic pre-compaction transcript stashi
 
 If they say **yes**:
 
-1. **Install the helper script:** Copy `stash-context/stash-transcript` to an executable directory on `PATH` (e.g., `~/.local/bin/stash-transcript`) with mode `0755`. Warn the user if the chosen directory is not currently on `PATH`.
+1. **Install the helper script:** Copy `stash-transcript` from the same directory as this file—or fetch it from `https://raw.githubusercontent.com/vrypan/stash/main/stash-context/stash-transcript`—to an executable directory on `PATH` (e.g., `~/.local/bin/stash-transcript`) with mode `0755`. Warn the user if the chosen directory is not currently on `PATH`.
 2. **Wire the hook (if supported by your harness):**
    - Check whether your harness supports a pre-compaction / pre-compression hook (for example, `PreCompact` in Claude Code's `~/.claude/settings.json`, or `PreCompress` in Gemini CLI's `~/.gemini/settings.json`).
    - If supported, **merge** a hook command invoking:
