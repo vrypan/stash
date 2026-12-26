@@ -13,7 +13,7 @@ pub fn build(b: *std.Build) void {
     const completion_lib_mod = zecli.module("completion");
 
     const stash_mod = b.createModule(.{
-        .root_source_file = b.path("lib/stash/stash.zig"),
+        .root_source_file = b.path("src/stash/stash.zig"),
     });
 
     const exe = b.addExecutable(.{
@@ -64,7 +64,7 @@ pub fn build(b: *std.Build) void {
 
     const stash_test = b.addTest(.{
         .root_module = b.createModule(.{
-            .root_source_file = b.path("lib/stash/stash.zig"),
+            .root_source_file = b.path("src/stash/stash.zig"),
             .target = target,
             .optimize = optimize,
         }),
