@@ -300,16 +300,18 @@ fn printHelp(allocator: Allocator, name: CommandName) !void {
 
 fn cmdLs(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var opts = LsCliOptions{};
+    var attr_list: std.ArrayList([]const u8) = .empty;
+    var pocket_list: std.ArrayList([]const u8) = .empty;
     const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, ls_spec);
     for (parsed.flags.items) |flag| {
         if (std.mem.eql(u8, flag.name, "after")) {
-            opts.after = try allocator.dupe(u8, flag.value.?);
+            opts.after = flag.value.?;
         } else if (std.mem.eql(u8, flag.name, "attr")) {
-            try appendConstSlice(allocator, &opts.attr, flag.value.?);
+            try attr_list.append(allocator, flag.value.?);
         } else if (std.mem.eql(u8, flag.name, "attrs")) {
             opts.attrs = try parseAttrsMode(flag.value.?);
         } else if (std.mem.eql(u8, flag.name, "before")) {
-            opts.before = try allocator.dupe(u8, flag.value.?);
+            opts.before = flag.value.?;
         } else if (std.mem.eql(u8, flag.name, "bytes")) {
             opts.bytes = true;
         } else if (std.mem.eql(u8, flag.name, "color")) {
@@ -317,7 +319,7 @@ fn cmdLs(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         } else if (std.mem.eql(u8, flag.name, "date")) {
             opts.date = true;
         } else if (std.mem.eql(u8, flag.name, "format")) {
-            opts.format = try allocator.dupe(u8, flag.value.?);
+            opts.format = flag.value.?;
         } else if (std.mem.eql(u8, flag.name, "headers")) {
             opts.headers = true;
         } else if (std.mem.eql(u8, flag.name, "id")) {
@@ -331,7 +333,7 @@ fn cmdLs(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         } else if (std.mem.eql(u8, flag.name, "number")) {
             opts.number = try parseUsize(flag.value.?);
         } else if (std.mem.eql(u8, flag.name, "pocket")) {
-            try appendConstSlice(allocator, &opts.pocket, flag.value.?);
+            try pocket_list.append(allocator, flag.value.?);
         } else if (std.mem.eql(u8, flag.name, "preview")) {
             opts.preview = true;
         } else if (std.mem.eql(u8, flag.name, "reverse")) {
@@ -342,16 +344,10 @@ fn cmdLs(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             opts.width = try parseUsize(flag.value.?);
         }
     }
+    opts.attr = attr_list.items;
+    opts.pocket = pocket_list.items;
     try cmdLsFromOptions(allocator, &opts);
     return 0;
-}
-
-fn appendConstSlice(allocator: Allocator, list: *[][]const u8, value: []const u8) !void {
-    const old = list.*;
-    const next = try allocator.alloc([]const u8, old.len + 1);
-    std.mem.copyForwards([]const u8, next[0..old.len], old);
-    next[old.len] = value;
-    list.* = next;
 }
 
 fn parseIdMode(value: []const u8) !IdMode {
@@ -974,6 +970,10 @@ fn cmdAttrs(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     count = parsed.present("count");
     const items = try store.visibleList(allocator);
     var counts = std.StringHashMap(usize).init(allocator);
+    if (items.items.len > 0) {
+        const cap: u32 = @intCast(@min(items.items.len, if (key != null) items.items.len else 64));
+        try counts.ensureTotalCapacity(cap);
+    }
     for (items.items) |*meta| {
         if (key) |wanted| {
             if (meta.attr(wanted)) |value| {

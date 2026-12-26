@@ -1,7 +1,12 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("runtime.zig");
 const types = @import("types.zig");
 const format = @import("format.zig");
+
+const darwin_clone = if (builtin.os.tag == .macos) struct {
+    extern "c" fn clonefile(src: [*:0]const u8, dst: [*:0]const u8, flags: u32) c_int;
+} else struct {};
 
 const Allocator = std.mem.Allocator;
 const Attr = types.Attr;
@@ -294,10 +299,10 @@ pub const DataScanner = struct {
 fn pathsFromOptions(allocator: Allocator, options: StoreOptions) !Paths {
     const base = if (options.stash_dir) |dir|
         try allocator.dupe(u8, dir)
-    else if (runtime.envOwned(allocator, "STASH_DIR")) |dir|
-        dir
+    else if (runtime.env("STASH_DIR")) |dir|
+        try allocator.dupe(u8, dir)
     else blk: {
-        const home = runtime.envOwned(allocator, "HOME") orelse return error.InvalidArgument;
+        const home = runtime.env("HOME") orelse return error.InvalidArgument;
         break :blk try std.fs.path.join(allocator, &.{ home, ".stash" });
     };
     return .{
@@ -335,11 +340,12 @@ pub fn attrPath(allocator: Allocator, id: []const u8) ![]u8 {
     return std.fs.path.join(allocator, &.{ p.attr, id });
 }
 
-pub fn activePocket(allocator: Allocator) ?[]u8 {
-    const value = runtime.envOwned(allocator, types.pocket_env) orelse return null;
+pub fn activePocket(allocator: Allocator) ?[]const u8 {
+    _ = allocator;
+    const value = runtime.env(types.pocket_env) orelse return null;
     const trimmed = std.mem.trim(u8, value, " \t\r\n");
     if (trimmed.len == 0) return null;
-    return allocator.dupe(u8, trimmed) catch null;
+    return trimmed;
 }
 
 fn visible(meta: *const Meta, pocket: ?[]const u8) bool {
@@ -391,6 +397,37 @@ fn matchesMetaSelection(meta: *const Meta, selection: *const types.MetaSelection
     return true;
 }
 
+fn tryCloneFile(p: *const Paths, src: []const u8, dst: []const u8) bool {
+    if (comptime builtin.os.tag != .macos) return false;
+    var src_buf: [4096]u8 = undefined;
+    var dst_buf: [4096]u8 = undefined;
+    if (src.len >= src_buf.len or dst.len >= dst_buf.len) return false;
+    @memcpy(src_buf[0..src.len], src);
+    src_buf[src.len] = 0;
+    @memcpy(dst_buf[0..dst.len], dst);
+    dst_buf[dst.len] = 0;
+    const src_z: [*:0]const u8 = src_buf[0..src.len :0];
+    const dst_z: [*:0]const u8 = dst_buf[0..dst.len :0];
+    if (darwin_clone.clonefile(src_z, dst_z, 0) == 0) return true;
+    ensureStoreDirs(p) catch return false;
+    return darwin_clone.clonefile(src_z, dst_z, 0) == 0;
+}
+
+fn tryCopyFileRange(in_fd: std.posix.fd_t, out_fd: std.posix.fd_t) i64 {
+    if (comptime builtin.os.tag != .linux) return 0;
+    var copied: i64 = 0;
+    while (true) {
+        const rc = std.os.linux.copy_file_range(in_fd, null, out_fd, null, 2 * 1024 * 1024, 0);
+        switch (std.os.linux.errno(rc)) {
+            .SUCCESS => {
+                if (rc == 0) return copied;
+                copied += @intCast(rc);
+            },
+            else => return copied,
+        }
+    }
+}
+
 pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Attr, tee_mode: bool, save_on_error: bool) !PushResult {
     const p = try basePaths(allocator);
     const ns = format.nowNs();
@@ -400,42 +437,76 @@ pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Att
     var tmp_name_buf: [64]u8 = undefined;
     const tmp_data_name = std.fmt.bufPrint(&tmp_name_buf, "{s}.data", .{id}) catch return error.Overflow;
     const tmp_data = try std.fs.path.join(allocator, &.{ p.tmp, tmp_data_name });
-    var out_file = runtime.cwd().createFile(runtime.process_io, tmp_data, .{}) catch |err| switch (err) {
-        error.FileNotFound => blk: {
-            try ensureStoreDirs(&p);
-            break :blk try runtime.cwd().createFile(runtime.process_io, tmp_data, .{});
-        },
-        else => return err,
-    };
-    var out_file_open = true;
-    errdefer {
-        if (out_file_open) out_file.close(runtime.process_io);
-        runtime.cwd().deleteFile(runtime.process_io, tmp_data) catch {};
-    }
 
     // Use a fixed 512-byte stack buffer for the preview sample
     var sample_buf: [512]u8 = undefined;
     var sample_len: usize = 0;
     var total: i64 = 0;
     var interrupted = false;
-    var buf: [262144]u8 = undefined;
-    const stdout = runtime.stdoutWriter();
 
     if (file_arg) |path| {
         var in_file = try runtime.cwd().openFile(runtime.process_io, path, .{});
         defer in_file.close(runtime.process_io);
-        while (true) {
-            const n = try runtime.fileRead(in_file, &buf);
+
+        while (sample_len < sample_buf.len) {
+            const n = try runtime.fileRead(in_file, sample_buf[sample_len..]);
             if (n == 0) break;
-            if (sample_len < sample_buf.len) {
-                const need = @min(sample_buf.len - sample_len, n);
-                @memcpy(sample_buf[sample_len .. sample_len + need], buf[0..need]);
-                sample_len += need;
+            sample_len += n;
+        }
+
+        const in_stat = in_file.stat(runtime.process_io) catch null;
+        const cloned = if (in_stat) |st|
+            st.kind == .file and tryCloneFile(&p, path, tmp_data)
+        else
+            false;
+
+        if (cloned) {
+            total = @intCast(in_stat.?.size);
+        } else {
+            var out_file = runtime.cwd().createFile(runtime.process_io, tmp_data, .{}) catch |err| switch (err) {
+                error.FileNotFound => blk: {
+                    try ensureStoreDirs(&p);
+                    break :blk try runtime.cwd().createFile(runtime.process_io, tmp_data, .{});
+                },
+                else => return err,
+            };
+            var out_file_open = true;
+            errdefer {
+                if (out_file_open) out_file.close(runtime.process_io);
+                runtime.cwd().deleteFile(runtime.process_io, tmp_data) catch {};
             }
-            try out_file.writeStreamingAll(runtime.process_io, buf[0..n]);
-            total += @intCast(n);
+
+            if (sample_len > 0) {
+                try out_file.writeStreamingAll(runtime.process_io, sample_buf[0..sample_len]);
+                total += @intCast(sample_len);
+            }
+            total += tryCopyFileRange(in_file.handle, out_file.handle);
+            var buf: [262144]u8 = undefined;
+            while (true) {
+                const n = try runtime.fileRead(in_file, &buf);
+                if (n == 0) break;
+                try out_file.writeStreamingAll(runtime.process_io, buf[0..n]);
+                total += @intCast(n);
+            }
+            out_file.close(runtime.process_io);
+            out_file_open = false;
         }
     } else {
+        var out_file = runtime.cwd().createFile(runtime.process_io, tmp_data, .{}) catch |err| switch (err) {
+            error.FileNotFound => blk: {
+                try ensureStoreDirs(&p);
+                break :blk try runtime.cwd().createFile(runtime.process_io, tmp_data, .{});
+            },
+            else => return err,
+        };
+        var out_file_open = true;
+        errdefer {
+            if (out_file_open) out_file.close(runtime.process_io);
+            runtime.cwd().deleteFile(runtime.process_io, tmp_data) catch {};
+        }
+
+        var buf: [262144]u8 = undefined;
+        const stdout = runtime.stdoutWriter();
         const stdin = std.Io.File.stdin();
         var signals = runtime.installInterruptHandlers();
         defer signals.deinit();
@@ -464,10 +535,10 @@ pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Att
                 return err;
             };
         }
+        if (interrupted and (!save_on_error or total == 0)) return error.InputInterrupted;
+        out_file.close(runtime.process_io);
+        out_file_open = false;
     }
-    if (interrupted and (!save_on_error or total == 0)) return error.InputInterrupted;
-    out_file.close(runtime.process_io);
-    out_file_open = false;
 
     var meta = Meta.init();
     meta.id = id;

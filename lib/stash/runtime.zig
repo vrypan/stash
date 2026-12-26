@@ -117,8 +117,12 @@ pub fn stdoutIsTty() bool {
     return std.Io.File.stdout().isTty(process_io) catch false;
 }
 
+pub fn env(key: []const u8) ?[]const u8 {
+    return std.process.Environ.getPosix(process_env, key);
+}
+
 pub fn envOwned(allocator: std.mem.Allocator, key: []const u8) ?[]u8 {
-    const value = std.process.Environ.getPosix(process_env, key) orelse return null;
+    const value = env(key) orelse return null;
     return allocator.dupe(u8, value) catch null;
 }
 
