@@ -55,12 +55,21 @@ pub const Store = struct {
     pub fn query(self: *const Store, allocator: Allocator, options: QueryOptions) !std.ArrayList(Meta) {
         if (options.before != null and options.after != null) return error.InvalidArgument;
 
-        var items = try self.list(allocator, options.list);
+        const has_filters = if (options.selection) |sel|
+            sel.filter_tags.items.len > 0 or sel.filter_values.items.len > 0
+        else
+            false;
+        const early_limit: ?usize = if (options.number > 0 and options.before == null and options.after == null and !options.reverse and options.list.pocket == null and !has_filters)
+            options.number
+        else
+            null;
+
+        var items = try listWithPathsLimit(allocator, &self.paths, options.list.pocket, early_limit);
         if (options.before) |reference| {
-            const id = try self.resolve(allocator, reference, options.list);
+            const id = try resolveInItems(allocator, items.items, reference);
             keepOlderThan(&items, id);
         } else if (options.after) |reference| {
-            const id = try self.resolve(allocator, reference, options.list);
+            const id = try resolveInItems(allocator, items.items, reference);
             keepNewerThan(&items, id);
         }
         if (options.selection) |selection| filterItems(&items, selection);
@@ -73,6 +82,10 @@ pub const Store = struct {
         return resolveWithListOptions(allocator, self, input, options);
     }
 
+    pub fn resolveMeta(self: *const Store, allocator: Allocator, input: []const u8, options: ListOptions) !Meta {
+        return resolveMetaWithListOptions(allocator, self, input, options);
+    }
+
     pub fn getMeta(self: *const Store, allocator: Allocator, id: []const u8) !Meta {
         const path = try self.attrPath(allocator, id);
         const data = try runtime.cwd().readFileAlloc(runtime.process_io, path, allocator, .limited(16 * 1024 * 1024));
@@ -80,7 +93,18 @@ pub const Store = struct {
     }
 
     pub fn writeMeta(self: *const Store, allocator: Allocator, id: []const u8, meta: *const Meta) !void {
+        const cached = readListCache(allocator, &self.paths, null) catch null;
         try writeMetaFile(allocator, try std.fs.path.join(allocator, &.{ self.paths.attr, id }), meta);
+        if (cached) |list_val| {
+            var items = list_val;
+            if (findMetaIndex(items.items, id)) |idx| {
+                items.items[idx] = meta.*;
+                writeListCache(allocator, &self.paths, items.items) catch {
+                    invalidateCacheWithPaths(allocator, &self.paths);
+                };
+                return;
+            }
+        }
         invalidateCacheWithPaths(allocator, &self.paths);
     }
 
@@ -93,12 +117,17 @@ pub const Store = struct {
     pub fn catId(self: *const Store, allocator: Allocator, id: []const u8, writer: anytype) !void {
         var file = try runtime.cwd().openFile(runtime.process_io, try self.dataPath(allocator, id), .{});
         defer file.close(runtime.process_io);
-        var buf: [65536]u8 = undefined;
+        var buf: [262144]u8 = undefined;
         while (true) {
             const n = try runtime.fileRead(file, &buf);
             if (n == 0) break;
             try writer.writeAll(buf[0..n]);
         }
+    }
+
+    pub fn openDataScanner(self: *const Store) !DataScanner {
+        const dir = try runtime.cwd().openDir(runtime.process_io, self.paths.data, .{});
+        return .{ .data_dir = dir };
     }
 
     pub fn scanDataLines(
@@ -143,6 +172,113 @@ pub const Store = struct {
     }
 };
 
+pub const DataScanner = struct {
+    data_dir: std.Io.Dir,
+    read_buf: [65536]u8 = undefined,
+    line_buf: std.ArrayList(u8) = .empty,
+
+    pub fn deinit(self: *DataScanner) void {
+        self.data_dir.close(runtime.process_io);
+    }
+
+    fn findPattern(haystack: []const u8, pattern: []const u8, ignore_case: bool) ?usize {
+        if (ignore_case) return format.indexOfIgnoreCaseAsciiLower(haystack, pattern);
+        return format.indexOfFast(haystack, pattern);
+    }
+
+    /// Open `id` once via `openat`, skip binary entries (NUL in first 4 KiB),
+    /// and scan chunks for `pattern` (must already be ASCII-lowercased when `ignore_case` is true).
+    /// Only splits and invokes `onMatch` for lines that actually match.
+    pub fn grepEntry(
+        self: *DataScanner,
+        allocator: Allocator,
+        id: []const u8,
+        pattern: []const u8,
+        ignore_case: bool,
+        ids_only: bool,
+        context: anytype,
+        comptime onMatch: fn (@TypeOf(context), usize, []const u8) anyerror!bool,
+    ) !void {
+        var file = try self.data_dir.openFile(runtime.process_io, id, .{});
+        defer file.close(runtime.process_io);
+
+        self.line_buf.clearRetainingCapacity();
+        var line_no: usize = 1;
+        var first_chunk = true;
+
+        while (true) {
+            const n = try runtime.fileRead(file, &self.read_buf);
+            if (n == 0) break;
+            const data = self.read_buf[0..n];
+
+            if (first_chunk) {
+                first_chunk = false;
+                if (std.mem.indexOfScalar(u8, data[0..@min(n, 4096)], 0) != null) return;
+            }
+
+            var start: usize = 0;
+            if (self.line_buf.items.len > 0) {
+                if (std.mem.indexOfScalar(u8, data, '\n')) |end| {
+                    try self.line_buf.appendSlice(allocator, data[0..end]);
+                    const line = std.mem.trim(u8, self.line_buf.items, "\r");
+                    if (findPattern(line, pattern, ignore_case) != null) {
+                        const keep_going = try onMatch(context, line_no, line);
+                        if (!keep_going) return;
+                    }
+                    self.line_buf.clearRetainingCapacity();
+                    line_no += 1;
+                    start = end + 1;
+                } else {
+                    try self.line_buf.appendSlice(allocator, data);
+                    continue;
+                }
+            }
+
+            if (start >= data.len) continue;
+            const rem = data[start..];
+            const last_nl = std.mem.lastIndexOfScalar(u8, rem, '\n') orelse {
+                try self.line_buf.appendSlice(allocator, rem);
+                continue;
+            };
+
+            const complete = rem[0 .. last_nl + 1];
+            const tail = rem[last_nl + 1 ..];
+
+            var scan_pos: usize = 0;
+            while (scan_pos < complete.len) {
+                const rel_hit = findPattern(complete[scan_pos..], pattern, ignore_case) orelse break;
+                const hit = scan_pos + rel_hit;
+                const line_start = if (std.mem.lastIndexOfScalar(u8, complete[scan_pos..hit], '\n')) |nl|
+                    scan_pos + nl + 1
+                else
+                    scan_pos;
+                if (!ids_only) {
+                    line_no += format.countByteFast(complete[scan_pos..line_start], '\n');
+                }
+                const line_end = std.mem.indexOfScalarPos(u8, complete, hit, '\n').?;
+                const line = std.mem.trim(u8, complete[line_start..line_end], "\r");
+                if (findPattern(line, pattern, ignore_case) != null) {
+                    const keep_going = try onMatch(context, line_no, line);
+                    if (!keep_going) return;
+                }
+                line_no += 1;
+                scan_pos = line_end + 1;
+            }
+            if (!ids_only and scan_pos < complete.len) {
+                line_no += format.countByteFast(complete[scan_pos..], '\n');
+            }
+            if (tail.len > 0) try self.line_buf.appendSlice(allocator, tail);
+        }
+
+        if (self.line_buf.items.len > 0) {
+            const line = std.mem.trim(u8, self.line_buf.items, "\r");
+            if (findPattern(line, pattern, ignore_case) != null) {
+                _ = try onMatch(context, line_no, line);
+            }
+        }
+    }
+};
+
 fn pathsFromOptions(allocator: Allocator, options: StoreOptions) !Paths {
     const base = if (options.stash_dir) |dir|
         try allocator.dupe(u8, dir)
@@ -165,13 +301,11 @@ pub fn basePaths(allocator: Allocator) !Paths {
     return pathsFromOptions(allocator, .{});
 }
 
-fn initStore(allocator: Allocator) !Paths {
-    const p = try basePaths(allocator);
+fn ensureStoreDirs(p: *const Paths) !void {
     try runtime.cwd().createDirPath(runtime.process_io, p.data);
     try runtime.cwd().createDirPath(runtime.process_io, p.attr);
     try runtime.cwd().createDirPath(runtime.process_io, p.tmp);
     try runtime.cwd().createDirPath(runtime.process_io, p.cache);
-    return p;
 }
 
 fn invalidateCacheWithPaths(allocator: Allocator, p: *const Paths) void {
@@ -246,14 +380,21 @@ fn matchesMetaSelection(meta: *const Meta, selection: *const types.MetaSelection
 }
 
 pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Attr, tee_mode: bool, save_on_error: bool) !PushResult {
-    const p = try initStore(allocator);
-    const id = try newUlid(allocator);
+    const p = try basePaths(allocator);
+    const ns = format.nowNs();
+    const id = try newUlidFromNs(allocator, ns);
 
     // Stack buffer for tmp file name suffixes: "<26-char ulid>.data" fits in 64 bytes
     var tmp_name_buf: [64]u8 = undefined;
     const tmp_data_name = std.fmt.bufPrint(&tmp_name_buf, "{s}.data", .{id}) catch return error.Overflow;
     const tmp_data = try std.fs.path.join(allocator, &.{ p.tmp, tmp_data_name });
-    var out_file = try runtime.cwd().createFile(runtime.process_io, tmp_data, .{});
+    var out_file = runtime.cwd().createFile(runtime.process_io, tmp_data, .{}) catch |err| switch (err) {
+        error.FileNotFound => blk: {
+            try ensureStoreDirs(&p);
+            break :blk try runtime.cwd().createFile(runtime.process_io, tmp_data, .{});
+        },
+        else => return err,
+    };
     var out_file_open = true;
     errdefer {
         if (out_file_open) out_file.close(runtime.process_io);
@@ -265,7 +406,7 @@ pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Att
     var sample_len: usize = 0;
     var total: i64 = 0;
     var interrupted = false;
-    var buf: [65536]u8 = undefined;
+    var buf: [262144]u8 = undefined;
     const stdout = runtime.stdoutWriter();
 
     if (file_arg) |path| {
@@ -318,19 +459,47 @@ pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Att
 
     var meta = Meta.init();
     meta.id = id;
-    meta.ts = try nowString(allocator);
+    meta.ts = try timestampFromNs(allocator, ns);
     meta.size = total;
     meta.preview = try buildPreview(allocator, sample_buf[0..sample_len], 128);
     for (attrs) |item| try meta.setAttr(allocator, item.key, item.value);
     if (interrupted) try meta.setAttr(allocator, "partial", "true");
 
+    const cached = readListCache(allocator, &p, null) catch null;
+
     var tmp_attr_name_buf: [64]u8 = undefined;
     const tmp_attr_name = std.fmt.bufPrint(&tmp_attr_name_buf, "{s}.attr", .{id}) catch return error.Overflow;
     const tmp_attr = try std.fs.path.join(allocator, &.{ p.tmp, tmp_attr_name });
     try writeMetaFile(allocator, tmp_attr, &meta);
-    try runtime.cwd().rename(tmp_data, runtime.cwd(), try std.fs.path.join(allocator, &.{ p.data, id }), runtime.process_io);
-    try runtime.cwd().rename(tmp_attr, runtime.cwd(), try std.fs.path.join(allocator, &.{ p.attr, id }), runtime.process_io);
-    invalidateCacheWithPaths(allocator, &p);
+    const final_data = try std.fs.path.join(allocator, &.{ p.data, id });
+    const final_attr = try std.fs.path.join(allocator, &.{ p.attr, id });
+    runtime.cwd().rename(tmp_data, runtime.cwd(), final_data, runtime.process_io) catch |err| switch (err) {
+        error.FileNotFound => {
+            try ensureStoreDirs(&p);
+            try runtime.cwd().rename(tmp_data, runtime.cwd(), final_data, runtime.process_io);
+        },
+        else => return err,
+    };
+    runtime.cwd().rename(tmp_attr, runtime.cwd(), final_attr, runtime.process_io) catch |err| switch (err) {
+        error.FileNotFound => {
+            try ensureStoreDirs(&p);
+            try runtime.cwd().rename(tmp_attr, runtime.cwd(), final_attr, runtime.process_io);
+        },
+        else => return err,
+    };
+    if (cached) |list_val| {
+        var items = list_val;
+        const pos = insertPosDesc(items.items, id);
+        items.insert(allocator, pos, meta) catch {
+            invalidateCacheWithPaths(allocator, &p);
+            return .{ .id = id, .interrupted = interrupted };
+        };
+        writeListCache(allocator, &p, items.items) catch {
+            invalidateCacheWithPaths(allocator, &p);
+        };
+    } else {
+        invalidateCacheWithPaths(allocator, &p);
+    }
     return .{ .id = id, .interrupted = interrupted };
 }
 
@@ -340,20 +509,54 @@ pub fn catId(allocator: Allocator, id: []const u8, writer: anytype) !void {
 }
 
 pub fn removeId(allocator: Allocator, id: []const u8) !void {
-    const p = try basePaths(allocator);
-    runtime.cwd().deleteFile(runtime.process_io, try std.fs.path.join(allocator, &.{ p.data, id })) catch |err| if (err != error.FileNotFound) return err;
-    runtime.cwd().deleteFile(runtime.process_io, try std.fs.path.join(allocator, &.{ p.attr, id })) catch |err| if (err != error.FileNotFound) return err;
-    invalidateCacheWithPaths(allocator, &p);
+    try removeIds(allocator, &.{id});
 }
 
 pub fn removeIds(allocator: Allocator, ids: []const []const u8) !void {
     if (ids.len == 0) return;
     const p = try basePaths(allocator);
+    const cached = readListCache(allocator, &p, null) catch null;
+
+    var data_dir = runtime.cwd().openDir(runtime.process_io, p.data, .{}) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    defer if (data_dir) |*d| d.close(runtime.process_io);
+
+    var attr_dir = runtime.cwd().openDir(runtime.process_io, p.attr, .{}) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    defer if (attr_dir) |*d| d.close(runtime.process_io);
+
     for (ids) |id| {
-        runtime.cwd().deleteFile(runtime.process_io, try std.fs.path.join(allocator, &.{ p.data, id })) catch |err| if (err != error.FileNotFound) return err;
-        runtime.cwd().deleteFile(runtime.process_io, try std.fs.path.join(allocator, &.{ p.attr, id })) catch |err| if (err != error.FileNotFound) return err;
+        if (data_dir) |d| d.deleteFile(runtime.process_io, id) catch |err| if (err != error.FileNotFound) return err;
+        if (attr_dir) |d| d.deleteFile(runtime.process_io, id) catch |err| if (err != error.FileNotFound) return err;
     }
-    invalidateCacheWithPaths(allocator, &p);
+
+    if (cached) |list_val| {
+        var items = list_val;
+        var write: usize = 0;
+        for (items.items) |meta| {
+            var removed = false;
+            for (ids) |rid| {
+                if (std.mem.eql(u8, meta.id, rid)) {
+                    removed = true;
+                    break;
+                }
+            }
+            if (!removed) {
+                items.items[write] = meta;
+                write += 1;
+            }
+        }
+        items.items.len = write;
+        writeListCache(allocator, &p, items.items) catch {
+            invalidateCacheWithPaths(allocator, &p);
+        };
+    } else {
+        invalidateCacheWithPaths(allocator, &p);
+    }
 }
 
 pub fn visibleList(allocator: Allocator) !std.ArrayList(Meta) {
@@ -363,7 +566,12 @@ pub fn visibleList(allocator: Allocator) !std.ArrayList(Meta) {
 }
 
 fn listWithPaths(allocator: Allocator, p: *const Paths, pocket: ?[]const u8) !std.ArrayList(Meta) {
-    var items = readListCache(allocator, p) catch blk: {
+    return listWithPathsLimit(allocator, p, pocket, null);
+}
+
+fn listWithPathsLimit(allocator: Allocator, p: *const Paths, pocket: ?[]const u8, limit: ?usize) !std.ArrayList(Meta) {
+    const cache_limit = if (pocket == null) limit else null;
+    var items = readListCache(allocator, p, cache_limit) catch blk: {
         const rebuilt = try listAll(allocator, p);
         writeListCache(allocator, p, rebuilt.items) catch {};
         break :blk rebuilt;
@@ -387,10 +595,12 @@ fn listAll(allocator: Allocator, p: *const Paths) !std.ArrayList(Meta) {
         return err;
     };
     defer dir.close(runtime.process_io);
+    try out.ensureTotalCapacity(allocator, 64);
+    var stack_buf: [4096]u8 = undefined;
     var it = dir.iterate();
     while (try it.next(runtime.process_io)) |entry| {
         if (entry.kind != .file) continue;
-        const data = dir.readFileAlloc(runtime.process_io, entry.name, allocator, .limited(16 * 1024 * 1024)) catch continue;
+        const data = readSmallOrAlloc(allocator, dir, entry.name, &stack_buf) catch continue;
         const meta = parseAttrFile(allocator, data) catch continue;
         try out.append(allocator, meta);
     }
@@ -398,51 +608,86 @@ fn listAll(allocator: Allocator, p: *const Paths) !std.ArrayList(Meta) {
     return out;
 }
 
+fn readSmallOrAlloc(allocator: Allocator, dir: std.Io.Dir, name: []const u8, stack_buf: *[4096]u8) ![]u8 {
+    var file = try dir.openFile(runtime.process_io, name, .{});
+    defer file.close(runtime.process_io);
+    var total: usize = 0;
+    while (total < stack_buf.len) {
+        const n = try runtime.fileRead(file, stack_buf[total..]);
+        if (n == 0) return allocator.dupe(u8, stack_buf[0..total]);
+        total += n;
+    }
+    var list: std.ArrayList(u8) = .empty;
+    try list.appendSlice(allocator, stack_buf[0..total]);
+    while (true) {
+        if (list.items.len >= 16 * 1024 * 1024) return error.StreamTooLong;
+        const n = try runtime.fileRead(file, stack_buf);
+        if (n == 0) break;
+        try list.appendSlice(allocator, stack_buf[0..n]);
+    }
+    return list.items;
+}
+
 fn listCachePath(allocator: Allocator, p: *const Paths) ![]u8 {
     return std.fs.path.join(allocator, &.{ p.cache, list_cache_name });
 }
 
-fn readListCache(allocator: Allocator, p: *const Paths) !std.ArrayList(Meta) {
+fn readListCache(allocator: Allocator, p: *const Paths, limit: ?usize) !std.ArrayList(Meta) {
     const path = try listCachePath(allocator, p);
-    const data = try runtime.cwd().readFileAlloc(runtime.process_io, path, allocator, .limited(64 * 1024 * 1024));
-    const cache_stat = try runtime.cwd().statFile(runtime.process_io, path, .{});
-    var reader = CacheReader{ .data = data };
+    var file = try runtime.cwd().openFile(runtime.process_io, path, .{});
+    defer file.close(runtime.process_io);
+    const cache_stat = try file.stat(runtime.process_io);
+
+    // Check directory freshness before reading or deserializing the cache.
+    var attr_missing = false;
+    if (runtime.cwd().statFile(runtime.process_io, p.attr, .{})) |attr_dir_stat| {
+        if (statNewerThan(attr_dir_stat, cache_stat)) return error.StaleCache;
+    } else |err| switch (err) {
+        error.FileNotFound => attr_missing = true,
+        else => |e| return e,
+    }
+
+    if (cache_stat.size > 64 * 1024 * 1024) return error.InvalidCache;
+    const file_len: usize = @intCast(cache_stat.size);
+    const data = try allocator.alloc(u8, file_len);
+    var filled: usize = 0;
+    while (filled < file_len) {
+        const n = try runtime.fileRead(file, data[filled..]);
+        if (n == 0) break;
+        filled += n;
+    }
+
+    var reader = CacheReader{ .data = data[0..filled] };
     try reader.expect(list_cache_magic);
-    var out: std.ArrayList(Meta) = .empty;
     const count = try reader.readU32();
+    if (attr_missing and count != 0) return error.StaleCache;
     // Even empty fields need three lengths, a size and an attribute count.
-    if (count > (data.len - reader.pos) / 24) return error.InvalidCache;
-    try out.ensureTotalCapacityPrecise(allocator, count);
+    if (count > (reader.data.len - reader.pos) / 24) return error.InvalidCache;
+    const target_count: u32 = if (limit) |lim| @intCast(@min(@as(usize, count), lim)) else count;
+
+    var out: std.ArrayList(Meta) = .empty;
+    try out.ensureTotalCapacityPrecise(allocator, target_count);
     var i: u32 = 0;
-    while (i < count) : (i += 1) {
+    while (i < target_count) : (i += 1) {
         var meta = Meta.init();
         meta.id = try reader.readBytes();
         meta.ts = try reader.readBytes();
         meta.size = try reader.readI64();
         meta.preview = try reader.readBytes();
         const attr_count = try reader.readU32();
-        if (attr_count > (data.len - reader.pos) / 8) return error.InvalidCache;
+        if (attr_count > (reader.data.len - reader.pos) / 8) return error.InvalidCache;
         try meta.attrs.ensureTotalCapacityPrecise(allocator, attr_count);
         var attr_i: u32 = 0;
         while (attr_i < attr_count) : (attr_i += 1) {
-            try meta.attrs.append(allocator, .{
+            meta.attrs.appendAssumeCapacity(.{
                 .key = try reader.readBytes(),
                 .value = try reader.readBytes(),
             });
         }
-        try out.append(allocator, meta);
+        out.appendAssumeCapacity(meta);
     }
-    if (reader.pos != reader.data.len) return error.InvalidCache;
-    if (!try listCacheIsFresh(p, cache_stat, out.items.len)) return error.StaleCache;
+    if (target_count == count and reader.pos != reader.data.len) return error.InvalidCache;
     return out;
-}
-
-fn listCacheIsFresh(p: *const Paths, cache_stat: std.Io.File.Stat, item_count: usize) !bool {
-    const attr_dir_stat = runtime.cwd().statFile(runtime.process_io, p.attr, .{}) catch |err| switch (err) {
-        error.FileNotFound => return item_count == 0,
-        else => |e| return e,
-    };
-    return !statNewerThan(attr_dir_stat, cache_stat);
 }
 
 fn statNewerThan(a: std.Io.File.Stat, b: std.Io.File.Stat) bool {
@@ -450,13 +695,21 @@ fn statNewerThan(a: std.Io.File.Stat, b: std.Io.File.Stat) bool {
 }
 
 fn writeListCache(allocator: Allocator, p: *const Paths, items: []const Meta) !void {
-    try runtime.cwd().createDirPath(runtime.process_io, p.tmp);
-    try runtime.cwd().createDirPath(runtime.process_io, p.cache);
-    const tmp_name = try std.fmt.allocPrint(allocator, "{s}.{s}.tmp", .{ list_cache_name, try newUlid(allocator) });
+    var ulid_buf: [26]u8 = undefined;
+    fillUlidFromNs(&ulid_buf, format.nowNs());
+    var tmp_name_buf: [64]u8 = undefined;
+    const tmp_name = std.fmt.bufPrint(&tmp_name_buf, "{s}.{s}.tmp", .{ list_cache_name, ulid_buf[0..] }) catch return error.Overflow;
     const tmp_path = try std.fs.path.join(allocator, &.{ p.tmp, tmp_name });
     const cache_path = try listCachePath(allocator, p);
 
-    var file = try runtime.cwd().createFile(runtime.process_io, tmp_path, .{});
+    var file = runtime.cwd().createFile(runtime.process_io, tmp_path, .{}) catch |err| switch (err) {
+        error.FileNotFound => blk: {
+            try runtime.cwd().createDirPath(runtime.process_io, p.tmp);
+            try runtime.cwd().createDirPath(runtime.process_io, p.cache);
+            break :blk try runtime.cwd().createFile(runtime.process_io, tmp_path, .{});
+        },
+        else => return err,
+    };
     var file_open = true;
     errdefer {
         if (file_open) file.close(runtime.process_io);
@@ -481,7 +734,13 @@ fn writeListCache(allocator: Allocator, p: *const Paths, items: []const Meta) !v
     try output.flush();
     file.close(runtime.process_io);
     file_open = false;
-    try runtime.cwd().rename(tmp_path, runtime.cwd(), cache_path, runtime.process_io);
+    runtime.cwd().rename(tmp_path, runtime.cwd(), cache_path, runtime.process_io) catch |err| switch (err) {
+        error.FileNotFound => {
+            try runtime.cwd().createDirPath(runtime.process_io, p.cache);
+            try runtime.cwd().rename(tmp_path, runtime.cwd(), cache_path, runtime.process_io);
+        },
+        else => return err,
+    };
 }
 
 const CacheReader = struct {
@@ -538,53 +797,76 @@ pub fn resolve(allocator: Allocator, input: []const u8) ![]u8 {
     return s.resolve(allocator, input, .{ .pocket = activePocket(allocator) });
 }
 
-fn resolveWithListOptions(allocator: Allocator, s: *const Store, input: []const u8, options: ListOptions) ![]u8 {
+pub fn resolveInItemsIndex(allocator: Allocator, items: []const Meta, input: []const u8) !usize {
     const raw = std.mem.trim(u8, input, " \t\r\n");
     if (raw.len == 0) {
-        const items = try s.list(allocator, options);
-        if (items.items.len == 0) return error.StashEmpty;
-        return items.items[0].id;
+        if (items.len == 0) return error.StashEmpty;
+        return 0;
     }
     if (raw[0] == '@') {
         const n = try std.fmt.parseInt(usize, raw[1..], 10);
-        return nthNewest(allocator, s, n, options);
+        if (n == 0) return error.InvalidRef;
+        if (n > items.len) return error.NotFound;
+        return n - 1;
     }
     if (allDigits(raw)) {
         const n = try std.fmt.parseInt(usize, raw, 10);
-        return nthNewest(allocator, s, n, options);
+        if (n == 0) return error.InvalidRef;
+        if (n > items.len) return error.NotFound;
+        return n - 1;
     }
     const lower = try asciiLower(allocator, raw);
     if (lower.len < types.min_id_len) return error.IdTooShort;
-    const items = try s.list(allocator, options);
-    var prefix: ?[]u8 = null;
-    var suffix: ?[]u8 = null;
+    var prefix: ?usize = null;
+    var suffix: ?usize = null;
     var prefix_ambig = false;
     var suffix_ambig = false;
-    for (items.items) |item| {
-        if (std.mem.eql(u8, item.id, lower)) return item.id;
+    for (items, 0..) |item, idx| {
+        if (std.mem.eql(u8, item.id, lower)) return idx;
         if (std.mem.startsWith(u8, item.id, lower)) {
-            if (prefix != null) prefix_ambig = true else prefix = item.id;
+            if (prefix != null) prefix_ambig = true else prefix = idx;
         }
         if (std.mem.endsWith(u8, item.id, lower)) {
-            if (suffix != null) suffix_ambig = true else suffix = item.id;
+            if (suffix != null) suffix_ambig = true else suffix = idx;
         }
     }
-    if (prefix) |id| {
+    if (prefix) |idx| {
         if (prefix_ambig) return error.AmbiguousId;
-        return id;
+        return idx;
     }
-    if (suffix) |id| {
+    if (suffix) |idx| {
         if (suffix_ambig) return error.AmbiguousId;
-        return id;
+        return idx;
     }
     return error.NotFound;
 }
 
-fn nthNewest(allocator: Allocator, s: *const Store, n: usize, options: ListOptions) ![]u8 {
-    if (n == 0) return error.InvalidRef;
+fn resolveInItems(allocator: Allocator, items: []const Meta, input: []const u8) ![]u8 {
+    return items[try resolveInItemsIndex(allocator, items, input)].id;
+}
+
+fn resolveMetaWithListOptions(allocator: Allocator, s: *const Store, input: []const u8, options: ListOptions) !Meta {
+    const raw = std.mem.trim(u8, input, " \t\r\n");
+    if (raw.len == 0) {
+        const items = try listWithPathsLimit(allocator, &s.paths, options.pocket, 1);
+        if (items.items.len == 0) return error.StashEmpty;
+        return items.items[0];
+    }
+    if (raw[0] == '@' or allDigits(raw)) {
+        const digits = if (raw[0] == '@') raw[1..] else raw;
+        const n = try std.fmt.parseInt(usize, digits, 10);
+        if (n == 0) return error.InvalidRef;
+        const items = try listWithPathsLimit(allocator, &s.paths, options.pocket, n);
+        if (n > items.items.len) return error.NotFound;
+        return items.items[n - 1];
+    }
     const items = try s.list(allocator, options);
-    if (n > items.items.len) return error.NotFound;
-    return items.items[n - 1].id;
+    const idx = try resolveInItemsIndex(allocator, items.items, raw);
+    return items.items[idx];
+}
+
+fn resolveWithListOptions(allocator: Allocator, s: *const Store, input: []const u8, options: ListOptions) ![]u8 {
+    return (try resolveMetaWithListOptions(allocator, s, input, options)).id;
 }
 
 pub fn getMeta(allocator: Allocator, id: []const u8) !Meta {
@@ -628,6 +910,7 @@ fn writeAttrLine(allocator: Allocator, writer: anytype, key: []const u8, value: 
 fn parseAttrFile(allocator: Allocator, input: []u8) !Meta {
     var meta = Meta.init();
     var lines = std.mem.splitScalar(u8, input, '\n');
+    var needs_sort = false;
     while (lines.next()) |raw_line| {
         // The iterator borrows our mutable file buffer. Decoding only shortens a field.
         const line = @constCast(std.mem.trim(u8, raw_line, " \t\r\n"));
@@ -635,8 +918,32 @@ fn parseAttrFile(allocator: Allocator, input: []u8) !Meta {
         const pos = splitAttrLine(line) orelse return error.InvalidAttr;
         const key = try unescapeAttr(line[0..pos]);
         const value = try unescapeAttr(line[pos + 1 ..]);
-        if (std.mem.eql(u8, key, "id")) meta.id = value else if (std.mem.eql(u8, key, "ts")) meta.ts = value else if (std.mem.eql(u8, key, "size")) meta.size = try std.fmt.parseInt(i64, value, 10) else if (std.mem.eql(u8, key, "preview")) meta.preview = value else try meta.setAttr(allocator, key, value);
+        if (std.mem.eql(u8, key, "id")) {
+            meta.id = value;
+        } else if (std.mem.eql(u8, key, "ts")) {
+            meta.ts = value;
+        } else if (std.mem.eql(u8, key, "size")) {
+            meta.size = try std.fmt.parseInt(i64, value, 10);
+        } else if (std.mem.eql(u8, key, "preview")) {
+            meta.preview = value;
+        } else {
+            var replaced = false;
+            for (meta.attrs.items) |*existing| {
+                if (std.mem.eql(u8, existing.key, key)) {
+                    existing.value = value;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                if (meta.attrs.items.len > 0 and std.mem.lessThan(u8, key, meta.attrs.items[meta.attrs.items.len - 1].key)) {
+                    needs_sort = true;
+                }
+                try meta.attrs.append(allocator, .{ .key = key, .value = value });
+            }
+        }
     }
+    if (needs_sort) types.sortAttrs(meta.attrs.items);
     return meta;
 }
 
@@ -649,14 +956,23 @@ fn splitAttrLine(line: []const u8) ?usize {
 }
 
 fn writeEscapedAttr(writer: anytype, value: []const u8) !void {
-    for (value) |b| switch (b) {
-        '\\' => try writer.writeAll("\\\\"),
-        '\n' => try writer.writeAll("\\n"),
-        '\r' => try writer.writeAll("\\r"),
-        '\t' => try writer.writeAll("\\t"),
-        '=' => try writer.writeAll("\\="),
-        else => try writer.writeByte(b),
-    };
+    var start: usize = 0;
+    for (value, 0..) |b, i| {
+        const esc: ?[]const u8 = switch (b) {
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            '=' => "\\=",
+            else => null,
+        };
+        if (esc) |s| {
+            if (i > start) try writer.writeAll(value[start..i]);
+            try writer.writeAll(s);
+            start = i + 1;
+        }
+    }
+    if (start < value.len) try writer.writeAll(value[start..]);
 }
 
 fn unescapeAttr(input: []u8) ![]u8 {
@@ -683,26 +999,29 @@ fn unescapeAttr(input: []u8) ![]u8 {
     return input[0..written];
 }
 
-fn newUlid(allocator: Allocator) ![]u8 {
+fn fillUlidFromNs(out: *[26]u8, ns: i128) void {
     var bytes: [16]u8 = undefined;
-    const millis: u64 = @intCast(@divFloor(format.nowNs(), std.time.ns_per_ms));
+    const millis: u64 = @intCast(@divFloor(ns, std.time.ns_per_ms));
     for (0..6) |i| bytes[i] = @intCast((millis >> @intCast(8 * (5 - i))) & 0xff);
     runtime.process_io.randomSecure(bytes[6..]) catch runtime.process_io.random(bytes[6..]);
     var value: u128 = 0;
     for (bytes) |b| value = (value << 8) | b;
-    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    var out = try allocator.alloc(u8, 26);
+    const alphabet = "0123456789abcdefghjkmnpqrstvwxyz";
     var i: usize = 26;
     while (i > 0) {
         i -= 1;
-        out[i] = std.ascii.toLower(alphabet[@intCast(value & 0x1f)]);
+        out[i] = alphabet[@intCast(value & 0x1f)];
         value >>= 5;
     }
+}
+
+fn newUlidFromNs(allocator: Allocator, ns: i128) ![]u8 {
+    const out = try allocator.alloc(u8, 26);
+    fillUlidFromNs(out[0..26], ns);
     return out;
 }
 
-fn nowString(allocator: Allocator) ![]u8 {
-    const ns = format.nowNs();
+fn timestampFromNs(allocator: Allocator, ns: i128) ![]u8 {
     const secs = @divFloor(ns, std.time.ns_per_s);
     const nanos = @mod(ns, std.time.ns_per_s);
     const dt = format.civilFromUnix(@intCast(secs));
@@ -718,8 +1037,38 @@ fn nowString(allocator: Allocator) ![]u8 {
 }
 
 fn buildPreview(allocator: Allocator, buf: []const u8, limit: usize) ![]u8 {
-    var decoded = std.unicode.Utf8View.init(buf) catch {
-        var out: std.ArrayList(u8) = .empty;
+    var stack_out: [512]u8 = undefined;
+    var out_len: usize = 0;
+    if (std.unicode.Utf8View.init(buf)) |decoded| {
+        var it = decoded.iterator();
+        var count: usize = 0;
+        var last_space = false;
+        while (it.nextCodepoint()) |cp| {
+            if (count >= limit) break;
+            if (cp == '\n' or cp == '\r' or cp == '\t') {
+                if (!last_space and out_len < stack_out.len) {
+                    stack_out[out_len] = ' ';
+                    out_len += 1;
+                }
+                last_space = true;
+            } else if (cp < 32 or cp == 127) {
+                if (out_len < stack_out.len) {
+                    stack_out[out_len] = '.';
+                    out_len += 1;
+                }
+                last_space = false;
+            } else {
+                var tmp: [4]u8 = undefined;
+                const n = try std.unicode.utf8Encode(cp, &tmp);
+                if (out_len + n <= stack_out.len) {
+                    @memcpy(stack_out[out_len .. out_len + n], tmp[0..n]);
+                    out_len += n;
+                }
+                last_space = false;
+            }
+            count += 1;
+        }
+    } else |_| {
         var count: usize = 0;
         var last_space = false;
         for (buf) |b| {
@@ -730,33 +1079,43 @@ fn buildPreview(allocator: Allocator, buf: []const u8, limit: usize) ![]u8 {
                 else => b,
             };
             if (last_space and ch == ' ') continue;
-            try out.append(allocator, ch);
+            if (out_len < stack_out.len) {
+                stack_out[out_len] = ch;
+                out_len += 1;
+            }
             last_space = ch == ' ';
             count += 1;
         }
-        return allocator.dupe(u8, std.mem.trim(u8, try out.toOwnedSlice(allocator), " \t\r\n"));
-    };
-    var it = decoded.iterator();
-    var out: std.ArrayList(u8) = .empty;
-    var count: usize = 0;
-    var last_space = false;
-    while (it.nextCodepoint()) |cp| {
-        if (count >= limit) break;
-        if (cp == '\n' or cp == '\r' or cp == '\t') {
-            if (!last_space) try out.append(allocator, ' ');
-            last_space = true;
-        } else if (cp < 32 or cp == 127) {
-            try out.append(allocator, '.');
-            last_space = false;
-        } else {
-            var tmp: [4]u8 = undefined;
-            const n = try std.unicode.utf8Encode(cp, &tmp);
-            try out.appendSlice(allocator, tmp[0..n]);
-            last_space = false;
-        }
-        count += 1;
     }
-    return allocator.dupe(u8, std.mem.trim(u8, try out.toOwnedSlice(allocator), " \t\r\n"));
+    return allocator.dupe(u8, std.mem.trim(u8, stack_out[0..out_len], " \t\r\n"));
+}
+
+fn findMetaIndex(items: []const Meta, id: []const u8) ?usize {
+    var lo: usize = 0;
+    var hi: usize = items.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        switch (std.mem.order(u8, items[mid].id, id)) {
+            .eq => return mid,
+            .gt => lo = mid + 1, // descending order
+            .lt => hi = mid,
+        }
+    }
+    return null;
+}
+
+fn insertPosDesc(items: []const Meta, id: []const u8) usize {
+    var lo: usize = 0;
+    var hi: usize = items.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (std.mem.lessThan(u8, id, items[mid].id)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
 }
 
 fn asciiLower(allocator: Allocator, value: []const u8) ![]u8 {

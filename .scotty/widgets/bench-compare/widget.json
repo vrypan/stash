@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "bench-compare",
+  "title": "Stash Benchmark Comparison",
+  "description": "Interactive before/after latency and peak RSS comparison between benchmarks/baseline.json and benchmarks/latest.json.",
+  "entry": "index.html",
+  "defaults": {
+    "background": "scotty",
+    "place": "right",
+    "width": "55%"
+  },
+  "contract": {
+    "receives": {},
+    "emits": {}
+  }
+}

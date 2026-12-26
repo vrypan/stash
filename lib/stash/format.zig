@@ -5,9 +5,102 @@ pub fn dateOnly(timestamp: []const u8) []const u8 {
     return timestamp;
 }
 
+pub fn indexOfFast(haystack: []const u8, needle: []const u8) ?usize {
+    if (needle.len == 0) return 0;
+    if (needle.len > haystack.len) return null;
+    const last_start = haystack.len - needle.len;
+    const first = needle[0];
+    const Vec = @Vector(16, u8);
+    const target_vec: Vec = @splat(first);
+
+    var i: usize = 0;
+    while (i <= last_start) {
+        while (i + 16 <= last_start + 1) {
+            const chunk: Vec = haystack[i..][0..16].*;
+            const bits: u16 = @bitCast(chunk == target_vec);
+            if (bits != 0) {
+                i += @ctz(bits);
+                break;
+            }
+            i += 16;
+        } else {
+            while (i <= last_start and haystack[i] != first) : (i += 1) {}
+            if (i > last_start) return null;
+        }
+        if (std.mem.eql(u8, haystack[i + 1 .. i + needle.len], needle[1..])) return i;
+        i += 1;
+    }
+    return null;
+}
+
+pub fn countByteFast(haystack: []const u8, byte: u8) usize {
+    const Vec = @Vector(16, u8);
+    const target_vec: Vec = @splat(byte);
+    var total: usize = 0;
+    var i: usize = 0;
+    while (i + 16 <= haystack.len) : (i += 16) {
+        const chunk: Vec = haystack[i..][0..16].*;
+        const bits: u16 = @bitCast(chunk == target_vec);
+        total += @popCount(bits);
+    }
+    while (i < haystack.len) : (i += 1) {
+        if (haystack[i] == byte) total += 1;
+    }
+    return total;
+}
+
+pub fn indexOfIgnoreCaseAsciiLower(haystack: []const u8, lower_needle: []const u8) ?usize {
+    if (lower_needle.len == 0) return 0;
+    if (lower_needle.len > haystack.len) return null;
+    const last_start = haystack.len - lower_needle.len;
+    const first = lower_needle[0];
+    const is_alpha = first >= 'a' and first <= 'z';
+
+    var i: usize = 0;
+    while (i <= last_start) {
+        if (is_alpha) {
+            // SIMD scan 16 bytes at a time for (byte | 0x20) == first.
+            // Because first is in 'a'..'z' (0x61..0x7a), (b | 0x20) == first
+            // matches iff b == first or b == first - 0x20 (uppercase).
+            const Vec = @Vector(16, u8);
+            const mask_vec: Vec = @splat(0x20);
+            const target_vec: Vec = @splat(first);
+            while (i + 16 <= last_start + 1) {
+                const chunk: Vec = haystack[i..][0..16].*;
+                const matches = (chunk | mask_vec) == target_vec;
+                const bits: u16 = @bitCast(matches);
+                if (bits != 0) {
+                    i += @ctz(bits);
+                    break;
+                }
+                i += 16;
+            } else {
+                while (i <= last_start and (haystack[i] | 0x20) != first) : (i += 1) {}
+                if (i > last_start) return null;
+            }
+        } else {
+            i = std.mem.indexOfScalarPos(u8, haystack[0 .. last_start + 1], i, first) orelse return null;
+        }
+
+        var j: usize = 1;
+        while (j < lower_needle.len) : (j += 1) {
+            if (std.ascii.toLower(haystack[i + j]) != lower_needle[j]) break;
+        } else {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
 pub fn indexOfIgnoreCaseAscii(haystack: []const u8, needle: []const u8) ?usize {
     if (needle.len == 0) return 0;
     if (needle.len > haystack.len) return null;
+    if (needle.len <= 256) {
+        var buf: [256]u8 = undefined;
+        for (needle, 0..) |b, idx| buf[idx] = std.ascii.toLower(b);
+        return indexOfIgnoreCaseAsciiLower(haystack, buf[0..needle.len]);
+    }
     var i: usize = 0;
     while (i + needle.len <= haystack.len) : (i += 1) {
         var j: usize = 0;
@@ -81,4 +174,23 @@ test "civilFromDays handles a leap day" {
     try testing.expectEqual(@as(i32, 2024), parts.year);
     try testing.expectEqual(@as(u32, 2), parts.month);
     try testing.expectEqual(@as(u32, 29), parts.day);
+}
+
+test "indexOfIgnoreCaseAsciiLower handles SIMD boundaries and non-letters" {
+    try testing.expectEqual(@as(?usize, 0), indexOfIgnoreCaseAsciiLower("abc", ""));
+    try testing.expectEqual(@as(?usize, null), indexOfIgnoreCaseAsciiLower("ab", "abc"));
+    try testing.expectEqual(@as(?usize, 18), indexOfIgnoreCaseAsciiLower("012345678901234567PREVIEW line", "preview"));
+    try testing.expectEqual(@as(?usize, 15), indexOfIgnoreCaseAsciiLower("xxxxxxxxxxxxxxxPreview", "preview"));
+    try testing.expectEqual(@as(?usize, 17), indexOfIgnoreCaseAsciiLower("aaaaaaaaaaaaaaaaa123AbC", "123abc"));
+    try testing.expectEqual(@as(?usize, null), indexOfIgnoreCaseAsciiLower("012345678901234567890123456789", "preview"));
+}
+
+test "indexOfFast and countByteFast handle SIMD boundaries" {
+    try testing.expectEqual(@as(?usize, 0), indexOfFast("abc", ""));
+    try testing.expectEqual(@as(?usize, null), indexOfFast("ab", "abc"));
+    try testing.expectEqual(@as(?usize, 18), indexOfFast("012345678901234567needle!", "needle!"));
+    try testing.expectEqual(@as(?usize, 15), indexOfFast("xxxxxxxxxxxxxxxneedle!", "needle!"));
+    try testing.expectEqual(@as(?usize, null), indexOfFast("012345678901234567890123456789", "needle!"));
+    try testing.expectEqual(@as(usize, 0), countByteFast("", '\n'));
+    try testing.expectEqual(@as(usize, 3), countByteFast("a\n0123456789012345\nb\n", '\n'));
 }

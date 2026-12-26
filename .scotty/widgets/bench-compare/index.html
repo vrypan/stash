@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stash Benchmark Comparison</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --surface: #171a23;
+    --surface-2: #1e2230;
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #e6e9f2;
+    --muted: #8f96aa;
+    --baseline: #64748b;
+    --optimized: #22c55e;
+    --optimized-soft: rgba(34, 197, 94, 0.16);
+    --accent: #38bdf8;
+    --warn: #f59e0b;
+    --rss-base: #a78bfa;
+    --rss-opt: #38bdf8;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.1);
+      --text: #0f172a;
+      --muted: #64748b;
+      --baseline: #94a3b8;
+      --optimized: #16a34a;
+      --optimized-soft: rgba(22, 163, 74, 0.12);
+      --accent: #0284c7;
+      --warn: #d97706;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 12px;
+    font-family: var(--font-mono);
+    margin-top: 2px;
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+  .kpi-val {
+    font-size: 22px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    margin-top: 4px;
+    color: var(--optimized);
+  }
+  .kpi-val.accent { color: var(--accent); }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+    font-family: var(--font-mono);
+  }
+  .controls {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .tabs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .btn {
+    background: var(--surface);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+  .btn:hover { color: var(--text); border-color: var(--accent); }
+  .btn.active {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  select {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+  .legend {
+    display: flex;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 3px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .row {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .row:last-child { border-bottom: none; }
+  .row:hover { background: var(--surface-2); }
+  .row-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+  .cmd-name {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: 12.5px;
+  }
+  .metrics {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+  .val-base { color: var(--muted); }
+  .val-opt { color: var(--text); font-weight: 600; }
+  .badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: var(--optimized-soft);
+    color: var(--optimized);
+    min-width: 54px;
+    text-align: center;
+  }
+  .badge.flat {
+    background: rgba(148, 163, 184, 0.15);
+    color: var(--muted);
+  }
+  .bars {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .bar-track {
+    height: 7px;
+    background: var(--surface-2);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 4px;
+    transition: width 0.25s ease;
+  }
+  .bar-base { background: var(--baseline); opacity: 0.7; }
+  .bar-opt { background: var(--optimized); }
+  .bar-rss-base { background: var(--rss-base); opacity: 0.7; }
+  .bar-rss-opt { background: var(--rss-opt); }
+  .detail {
+    display: none;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .row.expanded .detail { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .spark {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 24px;
+    margin-top: 4px;
+  }
+  .spark span {
+    flex: 1;
+    border-radius: 2px 2px 0 0;
+    min-height: 2px;
+  }
+  .footer {
+    margin-top: 12px;
+    font-size: 11px;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 class="title">~{@ stash — Benchmark Comparison</h1>
+      <div class="subtitle">baseline.json vs latest.json · 1,000 entries · 15 runs · ReleaseSmall (293K) · macOS arm64</div>
+    </div>
+    <div class="tabs" id="metric-tabs">
+      <button class="btn active" data-metric="latency">Latency (ms)</button>
+      <button class="btn" data-metric="memory">Peak RSS (MiB)</button>
+    </div>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="controls">
+    <div class="tabs" id="cat-tabs">
+      <button class="btn active" data-cat="all">All (14)</button>
+      <button class="btn" data-cat="list">List &amp; Attr</button>
+      <button class="btn" data-cat="grep">Grep</button>
+      <button class="btn" data-cat="io">I/O</button>
+    </div>
+    <div>
+      <label for="sort-select" style="color:var(--muted);margin-right:6px;">Sort:</label>
+      <select id="sort-select">
+        <option value="order">Suite order</option>
+        <option value="speedup">Biggest speedup</option>
+        <option value="baseline">Slowest baseline</option>
+        <option value="latest">Slowest latest</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="legend" id="legend"></div>
+  <div class="card" id="rows"></div>
+
+  <div class="footer">
+    <span>Click any row to inspect min/max and 15-run sample distribution</span>
+    <span>Saved: benchmarks/baseline.json &amp; benchmarks/latest.json</span>
+  </div>
+
+<script>
+const DATA = [
+  { name: "ls -l -n 20", cat: "list", base_ms: 2.241958, opt_ms: 2.152833, base_s: [2.421,1.935,2.402,2.387,2.289,2.242,2.203,2.343,2.056,2.139,2.134,2.326,2.101,2.069,2.326], opt_s: [2.506,2.153,2.314,2.198,2.112,2.174,2.077,2.322,2.161,2.161,2.059,2.081,2.043,2.061,2.031] },
+  { name: "ls -l", cat: "list", base_ms: 3.003833, opt_ms: 2.493667, base_s: [2.916,2.889,3.004,2.920,3.271,3.189,3.002,3.049,2.968,3.053,3.125,3.054,3.085,2.920,2.827], opt_s: [2.770,3.005,2.655,2.470,2.394,2.543,2.473,2.437,2.268,2.750,2.640,2.425,2.494,2.804,2.421] },
+  { name: "ls --json -n 20", cat: "list", base_ms: 2.220500, opt_ms: 2.300083, base_s: [1.874,2.138,2.100,2.737,2.500,2.131,2.221,2.516,2.470,2.621,2.144,2.211,2.125,2.405,2.261], opt_s: [2.143,2.160,2.258,2.244,2.390,2.318,2.312,2.300,2.301,2.255,2.426,2.634,2.380,2.122,2.074] },
+  { name: "ls --json", cat: "list", base_ms: 2.953167, opt_ms: 2.860417, base_s: [3.039,2.970,2.922,3.311,2.978,2.838,3.014,2.876,2.891,3.005,3.009,2.892,2.950,2.953,2.851], opt_s: [2.671,2.698,2.860,2.654,2.901,2.736,2.601,2.918,3.060,2.780,2.930,3.001,2.950,2.952,2.806] },
+  { name: "attr @1 --preview", cat: "list", base_ms: 2.157250, opt_ms: 2.168166, base_s: [2.184,2.176,2.101,2.125,2.187,2.104,2.188,2.238,2.121,2.108,2.140,2.226,2.052,2.157,2.163], opt_s: [2.265,2.392,2.481,2.222,2.635,2.350,2.153,2.241,2.168,2.106,2.123,2.112,2.091,2.140,2.054] },
+  { name: "ls -l after attr update", cat: "list", base_ms: 15.797750, opt_ms: 2.519500, base_s: [16.922,15.570,15.749,15.329,15.725,15.865,15.519,15.885,16.023,15.253,16.096,15.798,16.140,15.742,15.917], opt_s: [2.531,2.647,2.482,2.415,2.438,2.332,2.462,2.865,2.520,3.225,3.098,3.026,2.326,2.613,2.401] },
+  { name: "cat @1 (10 MiB)", cat: "io", base_ms: 3.312208, opt_ms: 2.707458, base_s: [3.517,3.218,3.724,3.010,3.011,3.312,3.276,3.177,3.536,3.444,3.197,3.407,3.645,3.632,3.169], opt_s: [2.707,2.905,2.874,2.703,2.660,2.833,2.717,2.684,2.666,2.650,2.602,2.662,3.164,2.994,2.806] },
+  { name: "push (empty store)", cat: "io", base_ms: 2.529208, opt_ms: 2.726625, base_s: [2.476,2.474,2.584,2.490,2.463,2.550,2.569,2.633,2.542,2.556,2.552,2.501,2.369,2.443,2.529], opt_s: [2.727,2.727,2.473,2.654,2.498,2.798,2.688,2.667,3.057,3.009,2.766,2.876,2.726,2.755,2.686] },
+  { name: "grep (no matches)", cat: "grep", base_ms: 24.149875, opt_ms: 13.637208, base_rss: 2.640625, opt_rss: 1.984375, base_s: [23.562,23.075,23.074,24.601,24.050,24.737,24.575,24.480,24.150,23.160,24.077,23.883,26.332,25.853,32.191], opt_s: [12.504,12.957,14.351,13.878,14.359,13.322,13.185,12.976,13.186,12.991,13.836,13.902,14.088,13.637,13.883] },
+  { name: "grep (rare)", cat: "grep", base_ms: 26.001333, opt_ms: 12.851292, base_rss: 2.625, opt_rss: 1.96875, base_s: [59.391,29.009,24.913,29.472,25.138,26.001,26.576,26.494,26.994,24.274,28.697,25.968,23.562,24.223,25.137], opt_s: [13.622,22.458,14.209,12.886,12.473,12.693,12.772,12.970,12.851,13.053,13.188,12.081,12.501,12.652,12.281] },
+  { name: "grep (frequent)", cat: "grep", base_ms: 26.744792, opt_ms: 12.768708, base_rss: 2.625, opt_rss: 1.96875, base_s: [25.827,26.556,26.834,26.276,28.003,26.148,26.913,27.081,26.143,26.536,27.679,26.837,26.745,26.264,26.783], opt_s: [12.960,13.467,14.365,13.541,12.721,12.506,12.441,12.567,12.611,13.808,14.248,13.300,12.353,12.769,12.433] },
+  { name: "grep --json", cat: "grep", base_ms: 75.541583, opt_ms: 15.134083, base_rss: 2.625, opt_rss: 1.96875, base_s: [77.379,74.979,74.914,75.886,80.900,75.110,75.469,74.524,75.542,75.055,76.267,75.051,77.001,76.877,76.028], opt_s: [15.686,15.917,15.702,15.731,15.134,14.881,15.023,15.209,17.134,16.903,13.881,13.104,13.563,13.621,13.917] },
+  { name: "grep -i", cat: "grep", base_ms: 26.691375, opt_ms: 12.974167, base_rss: 2.625, opt_rss: 1.96875, base_s: [26.973,26.056,26.267,31.750,28.353,25.767,25.837,28.669,29.913,42.371,26.373,26.681,26.691,26.533,26.850], opt_s: [12.947,12.941,13.168,12.974,13.015,12.760,13.167,13.308,12.877,12.677,13.119,12.552,12.826,13.859,14.728] },
+  { name: "grep (10 MiB)", cat: "grep", base_ms: 26.324167, opt_ms: 3.627375, base_rss: 1.703125, opt_rss: 1.703125, base_s: [26.808,28.591,27.178,31.322,26.736,26.708,26.324,26.150,26.161,26.870,26.066,26.004,26.115,26.120,25.594], opt_s: [3.970,4.237,4.040,3.772,4.028,3.879,3.486,3.506,3.533,3.627,3.679,3.525,3.563,3.505,3.522] }
+];
+
+let metric = "latency";
+let cat = "all";
+let sort = "order";
+const expanded = new Set();
+
+function renderKpis() {
+  const best = DATA.reduce((a, b) => (b.base_ms / b.opt_ms > a.base_ms / a.opt_ms ? b : a));
+  const cache = DATA.find(d => d.name === "ls -l after attr update");
+  const geomean = Math.exp(DATA.reduce((s, d) => s + Math.log(d.base_ms / d.opt_ms), 0) / DATA.length);
+  const rssItems = DATA.filter(d => d.base_rss && d.base_rss > d.opt_rss);
+  const avgRssDrop = rssItems.reduce((s, d) => s + (1 - d.opt_rss / d.base_rss), 0) / rssItems.length * 100;
+
+  document.getElementById("kpis").innerHTML = `
+    <div class="kpi">
+      <div class="kpi-label">Peak Speedup</div>
+      <div class="kpi-val">${(best.base_ms / best.opt_ms).toFixed(2)}×</div>
+      <div class="kpi-sub">${best.name} (${best.base_ms.toFixed(1)} → ${best.opt_ms.toFixed(1)} ms)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Post-Mutation List</div>
+      <div class="kpi-val">${(cache.base_ms / cache.opt_ms).toFixed(2)}×</div>
+      <div class="kpi-sub">${cache.base_ms.toFixed(1)} → ${cache.opt_ms.toFixed(2)} ms</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Multi-Entry Grep RSS</div>
+      <div class="kpi-val accent">-${avgRssDrop.toFixed(1)}%</div>
+      <div class="kpi-sub">2.63 → 1.97 MiB median</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Suite Geo-Mean</div>
+      <div class="kpi-val">${geomean.toFixed(2)}×</div>
+      <div class="kpi-sub">across all 14 cases</div>
+    </div>
+  `;
+}
+
+function renderLegend() {
+  const el = document.getElementById("legend");
+  if (metric === "latency") {
+    el.innerHTML = `
+      <div class="legend-item"><span class="swatch" style="background:var(--baseline)"></span>Baseline median (ms)</div>
+      <div class="legend-item"><span class="swatch" style="background:var(--optimized)"></span>Optimized median (ms)</div>
+    `;
+  } else {
+    el.innerHTML = `
+      <div class="legend-item"><span class="swatch" style="background:var(--rss-base)"></span>Baseline peak RSS (MiB)</div>
+      <div class="legend-item"><span class="swatch" style="background:var(--rss-opt)"></span>Optimized peak RSS (MiB)</div>
+    `;
+  }
+}
+
+function sparkHtml(samples, maxVal, color) {
+  return `<div class="spark">${samples.map(v =>
+    `<span style="height:${Math.max(8, (v / maxVal) * 100)}%;background:${color};opacity:0.85" title="${v.toFixed(3)} ms"></span>`
+  ).join("")}</div>`;
+}
+
+function renderRows() {
+  let items = DATA.filter(d => {
+    if (metric === "memory" && !d.base_rss) return false;
+    return cat === "all" || d.cat === cat;
+  });
+
+  if (sort === "speedup") {
+    items = [...items].sort((a, b) => {
+      const ra = metric === "latency" ? a.base_ms / a.opt_ms : a.base_rss / a.opt_rss;
+      const rb = metric === "latency" ? b.base_ms / b.opt_ms : b.base_rss / b.opt_rss;
+      return rb - ra;
+    });
+  } else if (sort === "baseline") {
+    items = [...items].sort((a, b) => (metric === "latency" ? b.base_ms - a.base_ms : b.base_rss - a.base_rss));
+  } else if (sort === "latest") {
+    items = [...items].sort((a, b) => (metric === "latency" ? b.opt_ms - a.opt_ms : b.opt_rss - a.opt_rss));
+  }
+
+  const maxVal = Math.max(...items.map(d => metric === "latency" ? Math.max(d.base_ms, d.opt_ms) : Math.max(d.base_rss, d.opt_rss)), 0.001);
+
+  const container = document.getElementById("rows");
+  container.innerHTML = items.map(d => {
+    const isLat = metric === "latency";
+    const bVal = isLat ? d.base_ms : d.base_rss;
+    const oVal = isLat ? d.opt_ms : d.opt_rss;
+    const unit = isLat ? "ms" : "MiB";
+    const ratio = bVal / oVal;
+    const pct = ((1 - oVal / bVal) * 100);
+    const badgeText = isLat
+      ? (ratio >= 1.05 ? `${ratio.toFixed(2)}×` : `${pct >= 0 ? "-" : "+"}${Math.abs(pct).toFixed(0)}%`)
+      : (pct > 0.5 ? `-${pct.toFixed(1)}%` : "0.0%");
+    const isFlat = isLat ? ratio < 1.05 : pct <= 0.5;
+    const isExp = expanded.has(d.name);
+    const bMin = Math.min(...d.base_s), bMax = Math.max(...d.base_s);
+    const oMin = Math.min(...d.opt_s), oMax = Math.max(...d.opt_s);
+    const sMax = Math.max(bMax, oMax);
+
+    return `
+      <div class="row ${isExp ? "expanded" : ""}" data-name="${d.name}">
+        <div class="row-top">
+          <div class="cmd-name">${d.name}</div>
+          <div class="metrics">
+            <span class="val-base">${bVal.toFixed(2)} ${unit}</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="val-opt">${oVal.toFixed(2)} ${unit}</span>
+            <span class="badge ${isFlat ? "flat" : ""}">${badgeText}</span>
+          </div>
+        </div>
+        <div class="bars">
+          <div class="bar-track"><div class="bar-fill ${isLat ? "bar-base" : "bar-rss-base"}" style="width:${(bVal / maxVal * 100).toFixed(1)}%"></div></div>
+          <div class="bar-track"><div class="bar-fill ${isLat ? "bar-opt" : "bar-rss-opt"}" style="width:${(oVal / maxVal * 100).toFixed(1)}%"></div></div>
+        </div>
+        <div class="detail">
+          <div>
+            <div>Baseline: min ${bMin.toFixed(2)} · med ${d.base_ms.toFixed(2)} · max ${bMax.toFixed(2)} ms</div>
+            ${sparkHtml(d.base_s, sMax, "var(--baseline)")}
+          </div>
+          <div>
+            <div>Optimized: min ${oMin.toFixed(2)} · med ${d.opt_ms.toFixed(2)} · max ${oMax.toFixed(2)} ms</div>
+            ${sparkHtml(d.opt_s, sMax, "var(--optimized)")}
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  container.querySelectorAll(".row").forEach(el => {
+    el.addEventListener("click", () => {
+      const name = el.dataset.name;
+      if (expanded.has(name)) expanded.delete(name); else expanded.add(name);
+      el.classList.toggle("expanded");
+    });
+  });
+}
+
+document.getElementById("metric-tabs").addEventListener("click", e => {
+  const btn = e.target.closest(".btn");
+  if (!btn) return;
+  metric = btn.dataset.metric;
+  document.querySelectorAll("#metric-tabs .btn").forEach(b => b.classList.toggle("active", b === btn));
+  renderLegend();
+  renderRows();
+});
+
+document.getElementById("cat-tabs").addEventListener("click", e => {
+  const btn = e.target.closest(".btn");
+  if (!btn) return;
+  cat = btn.dataset.cat;
+  document.querySelectorAll("#cat-tabs .btn").forEach(b => b.classList.toggle("active", b === btn));
+  renderRows();
+});
+
+document.getElementById("sort-select").addEventListener("change", e => {
+  sort = e.target.value;
+  renderRows();
+});
+
+renderKpis();
+renderLegend();
+renderRows();
+</script>
+</body>
+</html>

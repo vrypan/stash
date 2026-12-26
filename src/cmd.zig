@@ -498,24 +498,26 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var reverse = false;
     try parseRefsAndFilters(allocator, raw_args, &refs, &filters, &reverse, true);
 
+    const s = try store.Store.open(allocator, .{});
+    const list_opts = store.ListOptions{ .pocket = store.activePocket(allocator) };
     const stdout = runtime.stdoutWriter();
     if (filters.items.len > 0) {
         if (refs.items.len > 0) return error.InvalidArgument;
-        const items = try store.visibleList(allocator);
+        const items = try s.list(allocator, list_opts);
         var i: usize = 0;
         while (i < items.items.len) : (i += 1) {
             const idx = if (reverse) i else items.items.len - 1 - i;
-            if (matchesFilters(&items.items[idx], filters.items)) try store.catId(allocator, items.items[idx].id, stdout);
+            if (matchesFilters(&items.items[idx], filters.items)) try s.catId(allocator, items.items[idx].id, stdout);
         }
     } else if (refs.items.len == 0) {
-        const id = try store.resolve(allocator, "");
-        try store.catId(allocator, id, stdout);
+        const id = try s.resolve(allocator, "", list_opts);
+        try s.catId(allocator, id, stdout);
     } else {
         var i: usize = 0;
         while (i < refs.items.len) : (i += 1) {
             const idx = if (reverse) refs.items.len - 1 - i else i;
-            const id = try store.resolve(allocator, refs.items[idx]);
-            try store.catId(allocator, id, stdout);
+            const id = try s.resolve(allocator, refs.items[idx], list_opts);
+            try s.catId(allocator, id, stdout);
         }
     }
     return 0;
@@ -562,30 +564,11 @@ fn matchesFilters(meta: *const Meta, filters: []const AttrFilter) bool {
     return true;
 }
 
-fn lineMatches(line: []const u8, pattern: []const u8, ignore_case: bool) bool {
-    if (ignore_case) return stash_format.indexOfIgnoreCaseAscii(line, pattern) != null;
-    return std.mem.indexOf(u8, line, pattern) != null;
-}
-
-fn looksBinary(block: []const u8) bool {
-    return std.mem.indexOfScalar(u8, block, 0) != null;
-}
-
-// Sniff the first data block for NUL bytes without loading the whole file.
-fn entryLooksBinary(allocator: Allocator, id: []const u8) !bool {
-    var file = try runtime.cwd().openFile(runtime.process_io, try store.dataPath(allocator, id), .{});
-    defer file.close(runtime.process_io);
-    var buf: [4096]u8 = undefined;
-    const n = try runtime.fileRead(file, &buf);
-    return looksBinary(buf[0..n]);
-}
-
 const GrepContext = struct {
-    pattern: []const u8,
-    ignore_case: bool,
     ids_only: bool,
     id_mode: IdMode,
     meta: *const Meta,
+    out: *std.Io.Writer,
     json: ?*GrepJson,
     matched: bool = false,
 };
@@ -610,7 +593,7 @@ fn grepEmitId(ctx: *GrepContext) !void {
         try json.out.writeByte('}');
     } else {
         const id_str = if (ctx.id_mode == .full) ctx.meta.id else ctx.meta.shortId();
-        try runtime.stdoutWriter().print("{s}\n", .{id_str});
+        try ctx.out.print("{s}\n", .{id_str});
     }
 }
 
@@ -621,16 +604,14 @@ fn grepEmitLine(ctx: *GrepContext, line_no: usize, line: []const u8) !void {
         try display.printJsonString(json.out, line);
         try json.out.writeByte('}');
     } else {
-        const out = runtime.stdoutWriter();
         const id_str = if (ctx.id_mode == .full) ctx.meta.id else ctx.meta.shortId();
-        try out.print("{s}:{d}:", .{ id_str, line_no });
-        try out.writeAll(line);
-        try out.writeByte('\n');
+        try ctx.out.print("{s}:{d}:", .{ id_str, line_no });
+        try ctx.out.writeAll(line);
+        try ctx.out.writeByte('\n');
     }
 }
 
-fn grepScanLine(ctx: *GrepContext, line_no: usize, line: []const u8) !bool {
-    if (!lineMatches(line, ctx.pattern, ctx.ignore_case)) return true;
+fn grepOnMatch(ctx: *GrepContext, line_no: usize, line: []const u8) !bool {
     if (ctx.ids_only) {
         if (!ctx.matched) {
             ctx.matched = true;
@@ -673,46 +654,61 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         }
     }
 
-    const items = try store.visibleList(allocator);
     const s = try store.Store.open(allocator, .{});
+    const items = try s.list(allocator, .{ .pocket = store.activePocket(allocator) });
     var buffer: [16384]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &buffer);
-    var output = GrepJson{ .out = &stdout.interface };
+    const out = &stdout.interface;
+    var output = GrepJson{ .out = out };
 
     var any_match = false;
     var matched_entries: usize = 0;
     if (json) try output.out.writeByte('[');
 
-    for (items.items) |*meta| {
-        if (number > 0 and matched_entries >= number) break;
-        if (!matchesFilters(meta, filters.items)) continue;
-        if (entryLooksBinary(allocator, meta.id) catch continue) continue;
+    // Line-oriented grep can never match a pattern containing '\n'.
+    if (std.mem.indexOfScalar(u8, pattern, '\n') == null and items.items.len > 0) {
+        const search_pattern = if (ignore_case) blk: {
+            const lower = try allocator.alloc(u8, pattern.len);
+            for (pattern, 0..) |b, idx| lower[idx] = std.ascii.toLower(b);
+            break :blk lower;
+        } else pattern;
 
-        var ctx = GrepContext{
-            .pattern = pattern,
-            .ignore_case = ignore_case,
-            .ids_only = ids_only,
-            .json = if (json) &output else null,
-            .id_mode = id_mode,
-            .meta = meta,
-        };
-        s.scanDataLines(allocator, meta.id, &ctx, grepScanLine) catch |err| {
-            // Skip unreadable entries, but never silently drop a failed JSON write.
-            if (stdout.err) |write_err| return write_err;
-            if (err == error.OutOfMemory) return err;
-            continue;
-        };
-        if (ctx.matched) {
-            any_match = true;
-            matched_entries += 1;
+        if (s.openDataScanner()) |scanner_val| {
+            var scanner = scanner_val;
+            defer scanner.deinit();
+
+            for (items.items) |*meta| {
+                if (number > 0 and matched_entries >= number) break;
+                if (!matchesFilters(meta, filters.items)) continue;
+
+                var ctx = GrepContext{
+                    .ids_only = ids_only,
+                    .id_mode = id_mode,
+                    .meta = meta,
+                    .out = out,
+                    .json = if (json) &output else null,
+                };
+                scanner.grepEntry(allocator, meta.id, search_pattern, ignore_case, ids_only, &ctx, grepOnMatch) catch |err| {
+                    // Skip unreadable entries, but never silently drop a failed stdout write.
+                    if (stdout.err) |write_err| return write_err;
+                    if (err == error.OutOfMemory) return err;
+                    continue;
+                };
+                if (ctx.matched) {
+                    any_match = true;
+                    matched_entries += 1;
+                }
+            }
+        } else |err| {
+            if (err != error.FileNotFound) return err;
         }
     }
 
     if (json) {
         if (!output.first) try output.out.writeAll("\n");
         try output.out.writeAll("]\n");
-        try stdout.flush();
     }
+    try stdout.flush();
     return if (any_match) 0 else 1;
 }
 
@@ -748,19 +744,19 @@ fn cmdPath(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     for (parsed.flags.items) |flag| {
         if (std.mem.eql(u8, flag.name, "attr")) want_attr = true else if (std.mem.eql(u8, flag.name, "dir")) want_dir = true;
     }
-    const p = try store.basePaths(allocator);
+    const s = try store.Store.open(allocator, .{});
     const out = runtime.stdoutWriter();
     if (ref) |r| {
-        const id = try store.resolve(allocator, r);
+        const id = try s.resolve(allocator, r, .{ .pocket = store.activePocket(allocator) });
         if (want_dir) {
-            try out.print("{s}\n", .{p.base});
+            try out.print("{s}\n", .{s.paths.base});
         } else if (want_attr) {
-            try out.print("{s}\n", .{try store.attrPath(allocator, id)});
+            try out.print("{s}\n", .{try s.attrPath(allocator, id)});
         } else {
-            try out.print("{s}\n", .{try store.dataPath(allocator, id)});
+            try out.print("{s}\n", .{try s.dataPath(allocator, id)});
         }
     } else {
-        if (want_dir) try out.print("{s}\n", .{p.base}) else if (want_attr) try out.print("{s}\n", .{p.attr}) else try out.print("{s}\n", .{p.data});
+        if (want_dir) try out.print("{s}\n", .{s.paths.base}) else if (want_attr) try out.print("{s}\n", .{s.paths.attr}) else try out.print("{s}\n", .{s.paths.data});
     }
     return 0;
 }
@@ -773,8 +769,9 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var items: std.ArrayList([]const u8) = .empty;
 
     const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, attr_spec);
-    const id = try store.resolve(allocator, parsed.positionals.items[0]);
-    var meta = try store.getMeta(allocator, id);
+    const s = try store.Store.open(allocator, .{});
+    var meta = try s.resolveMeta(allocator, parsed.positionals.items[0], .{ .pocket = store.activePocket(allocator) });
+    const id = meta.id;
     for (parsed.positionals.items[1..]) |item| try items.append(allocator, item);
     for (parsed.flags.items) |flag| {
         if (std.mem.eql(u8, flag.name, "json")) {
@@ -794,7 +791,7 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             if (!display.writableAttrKey(key)) return error.ReadOnlyAttr;
             meta.unsetAttr(key);
         }
-        try store.writeMeta(allocator, id, &meta);
+        try s.writeMeta(allocator, id, &meta);
         return 0;
     }
 
@@ -814,19 +811,23 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             if (!display.writableAttrKey(pair[0..pos])) return error.ReadOnlyAttr;
             try meta.setAttr(allocator, pair[0..pos], pair[pos + 1 ..]);
         }
-        try store.writeMeta(allocator, id, &meta);
+        try s.writeMeta(allocator, id, &meta);
         return 0;
     }
 
-    const out = runtime.stdoutWriter();
+    var out_buf: [8192]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
+    const out = &stdout.interface;
     if (json) {
         try display.printAttrJson(out, &meta, items.items, preview);
+        try stdout.flush();
         return 0;
     }
     if (items.items.len == 1) {
         const value = display.attrValue(&meta, items.items[0], preview) orelse return error.NotFound;
         try display.printEscapedDisplay(out, value);
         try out.writeByte('\n');
+        try stdout.flush();
         return 0;
     }
     if (items.items.len > 0) {
@@ -836,6 +837,7 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             try display.printEscapedDisplay(out, value);
             try out.writeByte('\n');
         }
+        try stdout.flush();
         return 0;
     }
     try out.print("id{s}{s}\nts{s}{s}\nsize{s}{}\n", .{ separator, meta.id, separator, meta.ts, separator, meta.size });
@@ -849,6 +851,7 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         try display.printEscapedDisplay(out, meta.preview);
         try out.writeByte('\n');
     }
+    try stdout.flush();
     return 0;
 }
 
@@ -879,10 +882,13 @@ fn cmdAttrs(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var it = counts.iterator();
     while (it.next()) |entry| try names.append(allocator, entry.key_ptr.*);
     std.mem.sort([]const u8, names.items, {}, ascSlices);
-    const out = runtime.stdoutWriter();
+    var out_buf: [8192]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
+    const out = &stdout.interface;
     for (names.items) |name| {
         if (count) try out.print("{s}\t{}\n", .{ name, counts.get(name).? }) else try out.print("{s}\n", .{name});
     }
+    try stdout.flush();
     return 0;
 }
 
@@ -992,7 +998,18 @@ fn cmdRm(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         return 0;
     }
     if (refs.items.len == 0) return error.InvalidArgument;
-    for (refs.items) |r| try store.removeId(allocator, try store.resolve(allocator, r));
+    if (refs.items.len == 1) {
+        try store.removeId(allocator, try store.resolve(allocator, refs.items[0]));
+        return 0;
+    }
+    var remaining = try store.visibleList(allocator);
+    var to_remove: std.ArrayList([]const u8) = .empty;
+    for (refs.items) |r| {
+        const idx = try store.resolveInItemsIndex(allocator, remaining.items, r);
+        try to_remove.append(allocator, remaining.items[idx].id);
+        _ = remaining.orderedRemove(idx);
+    }
+    try store.removeIds(allocator, to_remove.items);
     return 0;
 }
 
@@ -1056,18 +1073,12 @@ test "inheritAttrs copies user attrs, skips partial, and is overridable" {
     }
 }
 
-test "lineMatches respects case sensitivity flag" {
-    try testing.expect(lineMatches("BETA needle here", "needle", false));
-    try testing.expect(!lineMatches("BETA NEEDLE here", "needle", false));
-    try testing.expect(lineMatches("BETA NEEDLE here", "needle", true));
-    try testing.expect(lineMatches("anything", "", false));
-    try testing.expect(!lineMatches("", "x", false));
-}
-
-test "looksBinary detects NUL bytes" {
-    try testing.expect(looksBinary("ab\x00cd"));
-    try testing.expect(!looksBinary("plain text\n"));
-    try testing.expect(!looksBinary(""));
+test "indexOfIgnoreCaseAscii respects case sensitivity" {
+    try testing.expect(std.mem.indexOf(u8, "BETA needle here", "needle") != null);
+    try testing.expect(std.mem.indexOf(u8, "BETA NEEDLE here", "needle") == null);
+    try testing.expect(stash_format.indexOfIgnoreCaseAscii("BETA NEEDLE here", "needle") != null);
+    try testing.expect(std.mem.indexOf(u8, "anything", "") != null);
+    try testing.expect(std.mem.indexOf(u8, "", "x") == null);
 }
 
 test "grep JSON separates matches and escapes lines and IDs" {
@@ -1078,16 +1089,14 @@ test "grep JSON separates matches and escapes lines and IDs" {
     var id = "0123456789".*;
     meta.id = &id;
     var ctx = GrepContext{
-        .pattern = "hit",
-        .ignore_case = false,
         .ids_only = false,
         .id_mode = .short,
         .meta = &meta,
+        .out = &writer,
         .json = &json,
     };
-    try testing.expect(try grepScanLine(&ctx, 1, "miss"));
-    try testing.expect(try grepScanLine(&ctx, 2, "hit\t\"x\""));
-    try testing.expect(try grepScanLine(&ctx, 3, "hit"));
+    try testing.expect(try grepOnMatch(&ctx, 2, "hit\t\"x\""));
+    try testing.expect(try grepOnMatch(&ctx, 3, "hit"));
     try testing.expectEqualStrings(
         "\n  {\"id\": \"0123456789\", \"short_id\": \"23456789\", \"line_no\": 2, \"line\": \"hit\\t\\\"x\\\"\"}," ++
             "\n  {\"id\": \"0123456789\", \"short_id\": \"23456789\", \"line_no\": 3, \"line\": \"hit\"}",
@@ -1097,6 +1106,6 @@ test "grep JSON separates matches and escapes lines and IDs" {
     json.first = true;
     ctx.ids_only = true;
     ctx.matched = false;
-    try testing.expect(!try grepScanLine(&ctx, 2, "hit"));
+    try testing.expect(!try grepOnMatch(&ctx, 2, "hit"));
     try testing.expectEqualStrings("\n  {\"id\": \"0123456789\", \"short_id\": \"23456789\"}", writer.buffered());
 }
