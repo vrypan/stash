@@ -21,7 +21,7 @@ test:
 
 ## bench       Benchmark the release CLI (requires Python 3.8+)
 bench: release
-	python3 benchmarks/cli.py $(BENCH_ARGS)
+	python3 tests/benchmarks/cli.py $(BENCH_ARGS)
 
 ## clean       Remove Zig build artifacts
 clean:

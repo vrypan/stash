@@ -8,3 +8,4 @@ zig-out/
 zig-pkg/
 misc/
 CLI.md
+banner.png

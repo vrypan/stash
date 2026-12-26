@@ -81,7 +81,7 @@ For bash, zsh, and fish completions, see [docs/completion.md](docs/completion.md
 | [Shell Completion](docs/completion.md) | Tab completion setup for bash, zsh, and fish |
 | [Scripts & Integrations](scripts/README.md) | Starship prompt, `fzf`, `rg`, SSH sync (`rstash`, `stash-copy`), `stash-bookmark`, and pocket switching |
 | [`stash-context`](stash-context/README.md) | AI agent skill and hook for parking and recalling session context |
-| [Benchmarks](benchmarks/README.md) | Running the CLI performance benchmark suite |
+| [Benchmarks](tests/benchmarks/README.md) | Running the CLI performance benchmark suite |
 
 ---
 

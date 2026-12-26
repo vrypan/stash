@@ -30,4 +30,4 @@ make -s bench BENCH_ARGS="--json" > baseline.json
 ```
 
 Use the same machine, build mode, and entry count for comparisons.
-To measure an existing build, run `python3 benchmarks/cli.py --binary PATH`.
+To measure an existing build, run `python3 tests/benchmarks/cli.py --binary PATH`.
