@@ -105,7 +105,10 @@ const rm_flags = [_]cli.FlagSpec{
 };
 
 const grep_flags = [_]cli.FlagSpec{
+    .{ .name = "after-context", .short = 'A', .value = .int, .value_name = "N", .description = "Print N lines of trailing context after each match", .attached_short_value = true },
     .{ .name = "attr", .short = 'a', .value = .string, .value_name = "FILTER", .description = "Attribute filter: name or name=value", .repeatable = true, .attached_short_value = true },
+    .{ .name = "before-context", .short = 'B', .value = .int, .value_name = "N", .description = "Print N lines of leading context before each match", .attached_short_value = true },
+    .{ .name = "context", .short = 'C', .value = .int, .value_name = "N", .description = "Print N lines of leading and trailing context around each match", .attached_short_value = true },
     .{ .name = "id", .value = .string, .value_name = "MODE", .description = "ID display: short or full" },
     .{ .name = "ids", .short = 'l', .description = "Print only IDs of entries with matches" },
     .{ .name = "ignore-case", .short = 'i', .description = "Case-insensitive matching (ASCII)" },
@@ -571,6 +574,8 @@ const GrepContext = struct {
     id: []const u8,
     out: *std.Io.Writer,
     json: ?*GrepJson,
+    has_context: bool = false,
+    last_line_no: usize = 0,
     matched: bool = false,
 };
 
@@ -598,18 +603,24 @@ fn grepEmitId(ctx: *GrepContext) !void {
     }
 }
 
-fn grepEmitLine(ctx: *GrepContext, line_no: usize, line: []const u8) !void {
+fn grepEmitLine(ctx: *GrepContext, line_no: usize, line: []const u8, is_match: bool) !void {
     if (ctx.json) |json| {
         try json.beginMatch(ctx.id);
         try json.out.print(", \"line_no\": {d}, \"line\": ", .{line_no});
         try display.printJsonString(json.out, line);
+        if (!is_match) try json.out.writeAll(", \"context\": true");
         try json.out.writeByte('}');
     } else {
+        if (ctx.has_context and ctx.last_line_no > 0 and line_no > ctx.last_line_no + 1) {
+            try ctx.out.writeAll("--\n");
+        }
         const id_str = if (ctx.id_mode == .full) ctx.id else shortIdSlice(ctx.id);
-        try ctx.out.print("{s}:{d}:", .{ id_str, line_no });
+        const sep: u8 = if (is_match) ':' else '-';
+        try ctx.out.print("{s}{c}{d}{c}", .{ id_str, sep, line_no, sep });
         try ctx.out.writeAll(line);
         try ctx.out.writeByte('\n');
     }
+    ctx.last_line_no = line_no;
 }
 
 fn grepOnMatch(ctx: *GrepContext, line_no: usize, line: []const u8) !bool {
@@ -621,7 +632,13 @@ fn grepOnMatch(ctx: *GrepContext, line_no: usize, line: []const u8) !bool {
         return false; // one match is enough to report the id
     }
     ctx.matched = true;
-    try grepEmitLine(ctx, line_no, line);
+    try grepEmitLine(ctx, line_no, line, true);
+    return true;
+}
+
+fn grepOnContextLine(ctx: *GrepContext, line_no: usize, line: []const u8, is_match: bool) !bool {
+    if (is_match) ctx.matched = true;
+    try grepEmitLine(ctx, line_no, line, is_match);
     return true;
 }
 
@@ -631,6 +648,8 @@ const GrepWorker = struct {
     search_pattern: []const u8,
     ignore_case: bool,
     ids_only: bool,
+    before_ctx: usize,
+    after_ctx: usize,
     id_mode: IdMode,
     json: bool,
     arena: std.heap.ArenaAllocator = undefined,
@@ -644,6 +663,7 @@ const GrepWorker = struct {
         self.output = std.Io.Writer.Allocating.init(alloc);
         var scanner = store.DataScanner{ .data_dir = self.data_dir };
         var json_out = GrepJson{ .out = &self.output.writer };
+        const use_ctx = !self.ids_only and (self.before_ctx > 0 or self.after_ctx > 0);
 
         for (self.ids) |id| {
             var ctx = GrepContext{
@@ -652,8 +672,13 @@ const GrepWorker = struct {
                 .id = id,
                 .out = &self.output.writer,
                 .json = if (self.json) &json_out else null,
+                .has_context = use_ctx,
             };
-            scanner.grepEntry(alloc, id, self.search_pattern, self.ignore_case, self.ids_only, &ctx, grepOnMatch) catch |err| {
+            const scan_res = if (use_ctx)
+                scanner.grepEntryWithContext(alloc, id, self.search_pattern, self.ignore_case, self.before_ctx, self.after_ctx, &ctx, grepOnContextLine)
+            else
+                scanner.grepEntry(alloc, id, self.search_pattern, self.ignore_case, self.ids_only, &ctx, grepOnMatch);
+            scan_res catch |err| {
                 if (err == error.OutOfMemory) {
                     self.oom = true;
                     return;
@@ -672,12 +697,22 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var json = false;
     var id_mode: IdMode = .short;
     var number: usize = 0;
+    var before_ctx: usize = 0;
+    var after_ctx: usize = 0;
 
     const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, grep_spec);
     const pattern = parsed.positionals.items[0];
     for (parsed.flags.items) |flag| {
-        if (std.mem.eql(u8, flag.name, "attr")) {
+        if (std.mem.eql(u8, flag.name, "after-context")) {
+            after_ctx = try parseUsize(flag.value.?);
+        } else if (std.mem.eql(u8, flag.name, "attr")) {
             try appendFilter(allocator, &filters, flag.value.?);
+        } else if (std.mem.eql(u8, flag.name, "before-context")) {
+            before_ctx = try parseUsize(flag.value.?);
+        } else if (std.mem.eql(u8, flag.name, "context")) {
+            const n = try parseUsize(flag.value.?);
+            before_ctx = n;
+            after_ctx = n;
         } else if (std.mem.eql(u8, flag.name, "pocket")) {
             try filters.append(allocator, .{ .key = types.pocket_attr, .value = flag.value.? });
         } else if (std.mem.eql(u8, flag.name, "id")) {
@@ -751,6 +786,8 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                         .search_pattern = search_pattern,
                         .ignore_case = ignore_case,
                         .ids_only = ids_only,
+                        .before_ctx = before_ctx,
+                        .after_ctx = after_ctx,
                         .id_mode = id_mode,
                         .json = json,
                     };
@@ -784,6 +821,7 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                 }
             } else {
                 var scanner = store.DataScanner{ .data_dir = data_dir };
+                const use_ctx = !ids_only and (before_ctx > 0 or after_ctx > 0);
                 for (target_ids) |id| {
                     if (number > 0 and matched_entries >= number) break;
 
@@ -793,8 +831,13 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                         .id = id,
                         .out = out,
                         .json = if (json) &output else null,
+                        .has_context = use_ctx,
                     };
-                    scanner.grepEntry(allocator, id, search_pattern, ignore_case, ids_only, &ctx, grepOnMatch) catch |err| {
+                    const scan_res = if (use_ctx)
+                        scanner.grepEntryWithContext(allocator, id, search_pattern, ignore_case, before_ctx, after_ctx, &ctx, grepOnContextLine)
+                    else
+                        scanner.grepEntry(allocator, id, search_pattern, ignore_case, ids_only, &ctx, grepOnMatch);
+                    scan_res catch |err| {
                         // Skip unreadable entries, but never silently drop a failed stdout write.
                         if (stdout.err) |write_err| return write_err;
                         if (err == error.OutOfMemory) return err;

@@ -295,6 +295,153 @@ pub const DataScanner = struct {
             }
         }
     }
+
+    /// Context-aware grep scanner (used only when before_ctx > 0 or after_ctx > 0).
+    /// Maintains a bounded ring buffer of the last `before_ctx` lines and emits
+    /// matches + non-overlapping context lines via `onLine(context, line_no, line, is_match)`.
+    pub fn grepEntryWithContext(
+        self: *DataScanner,
+        allocator: Allocator,
+        id: []const u8,
+        pattern: []const u8,
+        ignore_case: bool,
+        before_ctx: usize,
+        after_ctx: usize,
+        context: anytype,
+        comptime onLine: fn (@TypeOf(context), usize, []const u8, bool) anyerror!bool,
+    ) !void {
+        var file = try self.data_dir.openFile(runtime.process_io, id, .{});
+        defer file.close(runtime.process_io);
+
+        self.line_buf.clearRetainingCapacity();
+        var line_no: usize = 1;
+        var first_chunk = true;
+
+        const RingSlot = struct {
+            line_no: usize = 0,
+            buf: std.ArrayList(u8) = .empty,
+        };
+        const ring: []RingSlot = if (before_ctx > 0) try allocator.alloc(RingSlot, before_ctx) else &.{};
+        for (ring) |*slot| slot.* = .{};
+        var ring_count: usize = 0;
+        var ring_head: usize = 0; // next write slot
+        var last_emitted: usize = 0;
+        var after_remaining: usize = 0;
+
+        const processLine = struct {
+            fn call(
+                alloc: Allocator,
+                lno: usize,
+                line: []const u8,
+                pat: []const u8,
+                icase: bool,
+                b_ctx: usize,
+                a_ctx: usize,
+                ring_slice: []RingSlot,
+                r_count: *usize,
+                r_head: *usize,
+                last_emit: *usize,
+                a_rem: *usize,
+                ctx: @TypeOf(context),
+            ) !bool {
+                const matched = findPattern(line, pat, icase) != null;
+                if (matched) {
+                    if (b_ctx > 0 and r_count.* > 0) {
+                        const start_idx = if (r_count.* == b_ctx) r_head.* else 0;
+                        var k: usize = 0;
+                        while (k < r_count.*) : (k += 1) {
+                            const slot = &ring_slice[(start_idx + k) % b_ctx];
+                            if (slot.line_no > last_emit.*) {
+                                if (!try onLine(ctx, slot.line_no, slot.buf.items, false)) return false;
+                                last_emit.* = slot.line_no;
+                            }
+                        }
+                        r_count.* = 0;
+                        r_head.* = 0;
+                    }
+                    const keep = try onLine(ctx, lno, line, true);
+                    last_emit.* = lno;
+                    a_rem.* = a_ctx;
+                    return keep;
+                }
+                if (a_rem.* > 0) {
+                    a_rem.* -= 1;
+                    if (lno > last_emit.*) {
+                        if (!try onLine(ctx, lno, line, false)) return false;
+                        last_emit.* = lno;
+                    }
+                    return true;
+                }
+                if (b_ctx > 0) {
+                    const slot = &ring_slice[r_head.*];
+                    slot.line_no = lno;
+                    slot.buf.clearRetainingCapacity();
+                    try slot.buf.appendSlice(alloc, line);
+                    r_head.* = (r_head.* + 1) % b_ctx;
+                    if (r_count.* < b_ctx) r_count.* += 1;
+                }
+                return true;
+            }
+        }.call;
+
+        while (true) {
+            const n = try runtime.fileRead(file, &self.read_buf);
+            if (n == 0) break;
+            const data = self.read_buf[0..n];
+            if (first_chunk) {
+                first_chunk = false;
+                if (std.mem.indexOfScalar(u8, data[0..@min(n, 4096)], 0) != null) return;
+            }
+            var start: usize = 0;
+            while (std.mem.indexOfScalarPos(u8, data, start, '\n')) |end| {
+                const part = data[start..end];
+                const line = if (self.line_buf.items.len > 0) blk: {
+                    try self.line_buf.appendSlice(allocator, part);
+                    break :blk std.mem.trim(u8, self.line_buf.items, "\r");
+                } else std.mem.trim(u8, part, "\r");
+
+                const keep = try processLine(
+                    allocator,
+                    line_no,
+                    line,
+                    pattern,
+                    ignore_case,
+                    before_ctx,
+                    after_ctx,
+                    ring,
+                    &ring_count,
+                    &ring_head,
+                    &last_emitted,
+                    &after_remaining,
+                    context,
+                );
+                self.line_buf.clearRetainingCapacity();
+                line_no += 1;
+                if (!keep) return;
+                start = end + 1;
+            }
+            if (start < data.len) try self.line_buf.appendSlice(allocator, data[start..]);
+        }
+
+        if (self.line_buf.items.len > 0) {
+            const line = std.mem.trim(u8, self.line_buf.items, "\r");
+            _ = try processLine(
+                allocator,
+                line_no,
+                line,
+                pattern,
+                ignore_case,
+                before_ctx,
+                after_ctx,
+                ring,
+                &ring_count,
+                &ring_head,
+                &last_emitted,
+                &after_remaining,
+                context,
+            );
+        }
+    }
 };
 
 fn pathsFromOptions(allocator: Allocator, options: StoreOptions) !Paths {
