@@ -564,10 +564,15 @@ fn matchesFilters(meta: *const Meta, filters: []const AttrFilter) bool {
     return true;
 }
 
+fn shortIdSlice(id: []const u8) []const u8 {
+    if (id.len <= types.short_id_len) return id;
+    return id[id.len - types.short_id_len ..];
+}
+
 const GrepContext = struct {
     ids_only: bool,
     id_mode: IdMode,
-    meta: *const Meta,
+    id: []const u8,
     out: *std.Io.Writer,
     json: ?*GrepJson,
     matched: bool = false,
@@ -577,34 +582,34 @@ const GrepJson = struct {
     out: *std.Io.Writer,
     first: bool = true,
 
-    fn beginMatch(self: *GrepJson, meta: *const Meta) !void {
+    fn beginMatch(self: *GrepJson, id: []const u8) !void {
         if (!self.first) try self.out.writeByte(',');
         self.first = false;
         try self.out.writeAll("\n  {\"id\": ");
-        try display.printJsonString(self.out, meta.id);
+        try display.printJsonString(self.out, id);
         try self.out.writeAll(", \"short_id\": ");
-        try display.printJsonString(self.out, meta.shortId());
+        try display.printJsonString(self.out, shortIdSlice(id));
     }
 };
 
 fn grepEmitId(ctx: *GrepContext) !void {
     if (ctx.json) |json| {
-        try json.beginMatch(ctx.meta);
+        try json.beginMatch(ctx.id);
         try json.out.writeByte('}');
     } else {
-        const id_str = if (ctx.id_mode == .full) ctx.meta.id else ctx.meta.shortId();
+        const id_str = if (ctx.id_mode == .full) ctx.id else shortIdSlice(ctx.id);
         try ctx.out.print("{s}\n", .{id_str});
     }
 }
 
 fn grepEmitLine(ctx: *GrepContext, line_no: usize, line: []const u8) !void {
     if (ctx.json) |json| {
-        try json.beginMatch(ctx.meta);
+        try json.beginMatch(ctx.id);
         try json.out.print(", \"line_no\": {d}, \"line\": ", .{line_no});
         try display.printJsonString(json.out, line);
         try json.out.writeByte('}');
     } else {
-        const id_str = if (ctx.id_mode == .full) ctx.meta.id else ctx.meta.shortId();
+        const id_str = if (ctx.id_mode == .full) ctx.id else shortIdSlice(ctx.id);
         try ctx.out.print("{s}:{d}:", .{ id_str, line_no });
         try ctx.out.writeAll(line);
         try ctx.out.writeByte('\n');
@@ -623,6 +628,46 @@ fn grepOnMatch(ctx: *GrepContext, line_no: usize, line: []const u8) !bool {
     try grepEmitLine(ctx, line_no, line);
     return true;
 }
+
+const GrepWorker = struct {
+    data_dir: std.Io.Dir,
+    ids: []const []const u8,
+    search_pattern: []const u8,
+    ignore_case: bool,
+    ids_only: bool,
+    id_mode: IdMode,
+    json: bool,
+    arena: std.heap.ArenaAllocator = undefined,
+    output: std.Io.Writer.Allocating = undefined,
+    any_match: bool = false,
+    oom: bool = false,
+
+    fn run(self: *GrepWorker) void {
+        self.arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        const alloc = self.arena.allocator();
+        self.output = std.Io.Writer.Allocating.init(alloc);
+        var scanner = store.DataScanner{ .data_dir = self.data_dir };
+        var json_out = GrepJson{ .out = &self.output.writer };
+
+        for (self.ids) |id| {
+            var ctx = GrepContext{
+                .ids_only = self.ids_only,
+                .id_mode = self.id_mode,
+                .id = id,
+                .out = &self.output.writer,
+                .json = if (self.json) &json_out else null,
+            };
+            scanner.grepEntry(alloc, id, self.search_pattern, self.ignore_case, self.ids_only, &ctx, grepOnMatch) catch |err| {
+                if (err == error.OutOfMemory) {
+                    self.oom = true;
+                    return;
+                }
+                continue;
+            };
+            if (ctx.matched) self.any_match = true;
+        }
+    }
+};
 
 fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var filters: std.ArrayList(AttrFilter) = .empty;
@@ -655,7 +700,19 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     }
 
     const s = try store.Store.open(allocator, .{});
-    const items = try s.list(allocator, .{ .pocket = store.activePocket(allocator) });
+    const pocket = store.activePocket(allocator);
+    const target_ids: []const []const u8 = if (filters.items.len == 0 and pocket == null)
+        try s.listIds(allocator)
+    else blk: {
+        const items = try s.list(allocator, .{ .pocket = pocket });
+        var filtered: std.ArrayList([]const u8) = .empty;
+        try filtered.ensureTotalCapacity(allocator, items.items.len);
+        for (items.items) |*meta| {
+            if (matchesFilters(meta, filters.items)) filtered.appendAssumeCapacity(meta.id);
+        }
+        break :blk filtered.items;
+    };
+
     var buffer: [16384]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &buffer);
     const out = &stdout.interface;
@@ -666,37 +723,91 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     if (json) try output.out.writeByte('[');
 
     // Line-oriented grep can never match a pattern containing '\n'.
-    if (std.mem.indexOfScalar(u8, pattern, '\n') == null and items.items.len > 0) {
+    if (std.mem.indexOfScalar(u8, pattern, '\n') == null and target_ids.len > 0) {
         const search_pattern = if (ignore_case) blk: {
             const lower = try allocator.alloc(u8, pattern.len);
             for (pattern, 0..) |b, idx| lower[idx] = std.ascii.toLower(b);
             break :blk lower;
         } else pattern;
 
-        if (s.openDataScanner()) |scanner_val| {
-            var scanner = scanner_val;
-            defer scanner.deinit();
+        if (runtime.cwd().openDir(runtime.process_io, s.paths.data, .{})) |data_dir_val| {
+            var data_dir = data_dir_val;
+            defer data_dir.close(runtime.process_io);
 
-            for (items.items) |*meta| {
-                if (number > 0 and matched_entries >= number) break;
-                if (!matchesFilters(meta, filters.items)) continue;
+            const max_workers: usize = 6;
+            const cpu_count = std.Thread.getCpuCount() catch 4;
+            const want_workers: usize = if (number == 0 and target_ids.len >= 64)
+                @min(max_workers, @min(cpu_count, target_ids.len / 32))
+            else
+                1;
 
-                var ctx = GrepContext{
-                    .ids_only = ids_only,
-                    .id_mode = id_mode,
-                    .meta = meta,
-                    .out = out,
-                    .json = if (json) &output else null,
-                };
-                scanner.grepEntry(allocator, meta.id, search_pattern, ignore_case, ids_only, &ctx, grepOnMatch) catch |err| {
-                    // Skip unreadable entries, but never silently drop a failed stdout write.
-                    if (stdout.err) |write_err| return write_err;
-                    if (err == error.OutOfMemory) return err;
-                    continue;
-                };
-                if (ctx.matched) {
-                    any_match = true;
-                    matched_entries += 1;
+            if (want_workers > 1) {
+                var workers: [max_workers]GrepWorker = undefined;
+                var threads: [max_workers]std.Thread = undefined;
+                var spawned: usize = 0;
+
+                for (0..want_workers) |w| {
+                    const start = (w * target_ids.len) / want_workers;
+                    const end = ((w + 1) * target_ids.len) / want_workers;
+                    workers[w] = .{
+                        .data_dir = data_dir,
+                        .ids = target_ids[start..end],
+                        .search_pattern = search_pattern,
+                        .ignore_case = ignore_case,
+                        .ids_only = ids_only,
+                        .id_mode = id_mode,
+                        .json = json,
+                    };
+                }
+
+                for (1..want_workers) |w| {
+                    threads[w] = std.Thread.spawn(.{}, GrepWorker.run, .{&workers[w]}) catch {
+                        // Fall back to running remaining slices on the main thread if spawn fails.
+                        break;
+                    };
+                    spawned += 1;
+                }
+
+                workers[0].run();
+                for (1 + spawned..want_workers) |w| workers[w].run();
+                for (1..1 + spawned) |w| threads[w].join();
+
+                defer for (0..want_workers) |w| workers[w].arena.deinit();
+
+                for (0..want_workers) |w| {
+                    if (workers[w].oom) return error.OutOfMemory;
+                    const bytes = workers[w].output.written();
+                    if (bytes.len > 0) {
+                        if (json) {
+                            if (!output.first) try out.writeByte(',');
+                            output.first = false;
+                        }
+                        try out.writeAll(bytes);
+                    }
+                    if (workers[w].any_match) any_match = true;
+                }
+            } else {
+                var scanner = store.DataScanner{ .data_dir = data_dir };
+                for (target_ids) |id| {
+                    if (number > 0 and matched_entries >= number) break;
+
+                    var ctx = GrepContext{
+                        .ids_only = ids_only,
+                        .id_mode = id_mode,
+                        .id = id,
+                        .out = out,
+                        .json = if (json) &output else null,
+                    };
+                    scanner.grepEntry(allocator, id, search_pattern, ignore_case, ids_only, &ctx, grepOnMatch) catch |err| {
+                        // Skip unreadable entries, but never silently drop a failed stdout write.
+                        if (stdout.err) |write_err| return write_err;
+                        if (err == error.OutOfMemory) return err;
+                        continue;
+                    };
+                    if (ctx.matched) {
+                        any_match = true;
+                        matched_entries += 1;
+                    }
                 }
             }
         } else |err| {
@@ -1085,13 +1196,11 @@ test "grep JSON separates matches and escapes lines and IDs" {
     var buffer: [512]u8 = undefined;
     var writer = std.Io.Writer.fixed(&buffer);
     var json = GrepJson{ .out = &writer };
-    var meta = Meta.init();
     var id = "0123456789".*;
-    meta.id = &id;
     var ctx = GrepContext{
         .ids_only = false,
         .id_mode = .short,
-        .meta = &meta,
+        .id = &id,
         .out = &writer,
         .json = &json,
     };

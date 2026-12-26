@@ -9,7 +9,7 @@ const Meta = types.Meta;
 const Paths = types.Paths;
 
 const list_cache_name = "list.z.cache";
-const list_cache_magic = "stash-list-z-cache-v2\n";
+const list_cache_magic = "stash-list-z-cache-v3\n";
 
 pub const PushResult = struct {
     id: []u8,
@@ -50,6 +50,18 @@ pub const Store = struct {
 
     pub fn list(self: *const Store, allocator: Allocator, options: ListOptions) !std.ArrayList(Meta) {
         return listWithPaths(allocator, &self.paths, options.pocket);
+    }
+
+    pub fn listIds(self: *const Store, allocator: Allocator) ![]const []const u8 {
+        if (readListCacheIds(allocator, &self.paths)) |ids| {
+            return ids;
+        } else |_| {
+            const rebuilt = try listAll(allocator, &self.paths);
+            writeListCache(allocator, &self.paths, rebuilt.items) catch {};
+            const ids = try allocator.alloc([]const u8, rebuilt.items.len);
+            for (rebuilt.items, 0..) |meta, idx| ids[idx] = meta.id;
+            return ids;
+        }
     }
 
     pub fn query(self: *const Store, allocator: Allocator, options: QueryOptions) !std.ArrayList(Meta) {
@@ -660,13 +672,23 @@ fn readListCache(allocator: Allocator, p: *const Paths, limit: ?usize) !std.Arra
     var reader = CacheReader{ .data = data[0..filled] };
     try reader.expect(list_cache_magic);
     const count = try reader.readU32();
+    const total_attrs = try reader.readU32();
     if (attr_missing and count != 0) return error.StaleCache;
     // Even empty fields need three lengths, a size and an attribute count.
     if (count > (reader.data.len - reader.pos) / 24) return error.InvalidCache;
+    if (total_attrs > (reader.data.len - reader.pos) / 8) return error.InvalidCache;
     const target_count: u32 = if (limit) |lim| @intCast(@min(@as(usize, count), lim)) else count;
 
     var out: std.ArrayList(Meta) = .empty;
     try out.ensureTotalCapacityPrecise(allocator, target_count);
+
+    // For full cache loads, allocate one flat []Attr backing slice instead of N per-entry allocations.
+    const flat_attrs: ?[]Attr = if (limit == null and total_attrs > 0)
+        try allocator.alloc(Attr, total_attrs)
+    else
+        null;
+    var attr_cursor: usize = 0;
+
     var i: u32 = 0;
     while (i < target_count) : (i += 1) {
         var meta = Meta.init();
@@ -676,18 +698,81 @@ fn readListCache(allocator: Allocator, p: *const Paths, limit: ?usize) !std.Arra
         meta.preview = try reader.readBytes();
         const attr_count = try reader.readU32();
         if (attr_count > (reader.data.len - reader.pos) / 8) return error.InvalidCache;
-        try meta.attrs.ensureTotalCapacityPrecise(allocator, attr_count);
-        var attr_i: u32 = 0;
-        while (attr_i < attr_count) : (attr_i += 1) {
-            meta.attrs.appendAssumeCapacity(.{
-                .key = try reader.readBytes(),
-                .value = try reader.readBytes(),
-            });
+        if (flat_attrs) |backing| {
+            if (attr_cursor + attr_count > backing.len) return error.InvalidCache;
+            const slice = backing[attr_cursor .. attr_cursor + attr_count];
+            attr_cursor += attr_count;
+            for (slice) |*slot| {
+                slot.* = .{
+                    .key = try reader.readBytes(),
+                    .value = try reader.readBytes(),
+                };
+            }
+            meta.attrs = .fromOwnedSlice(slice);
+        } else if (attr_count > 0) {
+            try meta.attrs.ensureTotalCapacityPrecise(allocator, attr_count);
+            var attr_i: u32 = 0;
+            while (attr_i < attr_count) : (attr_i += 1) {
+                meta.attrs.appendAssumeCapacity(.{
+                    .key = try reader.readBytes(),
+                    .value = try reader.readBytes(),
+                });
+            }
         }
         out.appendAssumeCapacity(meta);
     }
     if (target_count == count and reader.pos != reader.data.len) return error.InvalidCache;
     return out;
+}
+
+fn readListCacheIds(allocator: Allocator, p: *const Paths) ![]const []const u8 {
+    const path = try listCachePath(allocator, p);
+    var file = try runtime.cwd().openFile(runtime.process_io, path, .{});
+    defer file.close(runtime.process_io);
+    const cache_stat = try file.stat(runtime.process_io);
+
+    var attr_missing = false;
+    if (runtime.cwd().statFile(runtime.process_io, p.attr, .{})) |attr_dir_stat| {
+        if (statNewerThan(attr_dir_stat, cache_stat)) return error.StaleCache;
+    } else |err| switch (err) {
+        error.FileNotFound => attr_missing = true,
+        else => |e| return e,
+    }
+
+    if (cache_stat.size > 64 * 1024 * 1024) return error.InvalidCache;
+    const file_len: usize = @intCast(cache_stat.size);
+    const data = try allocator.alloc(u8, file_len);
+    var filled: usize = 0;
+    while (filled < file_len) {
+        const n = try runtime.fileRead(file, data[filled..]);
+        if (n == 0) break;
+        filled += n;
+    }
+
+    var reader = CacheReader{ .data = data[0..filled] };
+    try reader.expect(list_cache_magic);
+    const count = try reader.readU32();
+    _ = try reader.readU32(); // total_attrs
+    if (attr_missing and count != 0) return error.StaleCache;
+    if (count > (reader.data.len - reader.pos) / 24) return error.InvalidCache;
+
+    const ids = try allocator.alloc([]const u8, count);
+    var i: u32 = 0;
+    while (i < count) : (i += 1) {
+        ids[i] = try reader.readBytes(); // id
+        try reader.skipBytes(); // ts
+        try reader.skip(8); // size
+        try reader.skipBytes(); // preview
+        const attr_count = try reader.readU32();
+        if (attr_count > (reader.data.len - reader.pos) / 8) return error.InvalidCache;
+        var attr_i: u32 = 0;
+        while (attr_i < attr_count) : (attr_i += 1) {
+            try reader.skipBytes(); // key
+            try reader.skipBytes(); // value
+        }
+    }
+    if (reader.pos != reader.data.len) return error.InvalidCache;
+    return ids;
 }
 
 fn statNewerThan(a: std.Io.File.Stat, b: std.Io.File.Stat) bool {
@@ -715,11 +800,15 @@ fn writeListCache(allocator: Allocator, p: *const Paths, items: []const Meta) !v
         if (file_open) file.close(runtime.process_io);
         runtime.cwd().deleteFile(runtime.process_io, tmp_path) catch {};
     }
+    var total_attrs: usize = 0;
+    for (items) |*meta| total_attrs += meta.attrs.items.len;
+
     var buffer: [16384]u8 = undefined;
     var output = file.writerStreaming(runtime.process_io, &buffer);
     const writer = &output.interface;
     try writer.writeAll(list_cache_magic);
     try writeCacheU32(writer, @intCast(items.len));
+    try writeCacheU32(writer, @intCast(total_attrs));
     for (items) |*meta| {
         try writeCacheBytes(writer, meta.id);
         try writeCacheBytes(writer, meta.ts);
@@ -772,6 +861,16 @@ const CacheReader = struct {
         const bytes = self.data[self.pos .. self.pos + len];
         self.pos += len;
         return bytes;
+    }
+
+    fn skip(self: *CacheReader, len: usize) !void {
+        if (self.pos + len > self.data.len) return error.InvalidCache;
+        self.pos += len;
+    }
+
+    fn skipBytes(self: *CacheReader) !void {
+        const len = try self.readU32();
+        try self.skip(len);
     }
 };
 
