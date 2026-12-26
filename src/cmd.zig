@@ -53,8 +53,10 @@ const ref_filter_flags = [_]cli.FlagSpec{
     .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
 };
 
-const ref_filter_reverse_flags = [_]cli.FlagSpec{
+const cat_flags = [_]cli.FlagSpec{
     .{ .name = "attr", .short = 'a', .value = .string, .value_name = "FILTER", .description = "Attribute filter: name or name=value", .repeatable = true, .attached_short_value = true },
+    .{ .name = "line-numbers", .short = 'N', .description = "Prefix each printed line with its 1-based line number" },
+    .{ .name = "lines", .value = .string, .value_name = "START:END", .description = "Print only lines in 1-based inclusive range START:END" },
     .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
     .{ .name = "reverse", .short = 'r', .description = "Print matching refs oldest first" },
 };
@@ -158,7 +160,7 @@ const path_arguments = [_]cli.ArgumentSpec{
 pub const root_spec = cli.CommandSpec{ .name = "stash", .description = "A local store for piped output and files.", .usage = "stash [options] [FILE]", .flags = &root_flags, .arguments = &file_argument };
 pub const push_spec = cli.CommandSpec{ .name = "push", .description = "Store stdin and return the entry key", .usage = "stash push [options] [FILE]", .flags = &push_flags, .arguments = &file_argument };
 pub const tee_spec = cli.CommandSpec{ .name = "tee", .description = "Store stdin and forward it to stdout", .usage = "stash tee [options]", .flags = &tee_flags };
-pub const cat_spec = cli.CommandSpec{ .name = "cat", .description = "Print an entry's raw data to stdout", .usage = "stash cat [options] [REF]...", .flags = &ref_filter_reverse_flags, .arguments = &ref_arguments };
+pub const cat_spec = cli.CommandSpec{ .name = "cat", .description = "Print an entry's raw data to stdout", .usage = "stash cat [options] [REF]...", .flags = &cat_flags, .arguments = &ref_arguments };
 pub const ls_spec = cli.CommandSpec{ .name = "ls", .description = "List entries", .usage = "stash ls [options]", .flags = &ls_flags, .extra_help =
     \\Format tokens:
     \\  %i       short ID
@@ -492,14 +494,89 @@ fn emitId(target: PrintTarget, id: []const u8) !void {
     }
 }
 
+const LineRange = struct {
+    start: usize = 1,
+    end: ?usize = null,
+};
+
+fn parseLineRange(raw: []const u8) !LineRange {
+    if (raw.len == 0) return error.InvalidArgument;
+    if (std.mem.indexOfScalar(u8, raw, ':')) |colon| {
+        const left = raw[0..colon];
+        const right = raw[colon + 1 ..];
+        if (left.len == 0 and right.len == 0) return error.InvalidArgument;
+        const start: usize = if (left.len > 0) try parsePositiveUsize(left) else 1;
+        const end: ?usize = if (right.len > 0) try parsePositiveUsize(right) else null;
+        if (end) |e| if (start > e) return error.InvalidArgument;
+        return .{ .start = start, .end = end };
+    }
+    const single = try parsePositiveUsize(raw);
+    return .{ .start = single, .end = single };
+}
+
+fn parsePositiveUsize(raw: []const u8) !usize {
+    const v = try parseUsize(raw);
+    if (v == 0) return error.InvalidArgument;
+    return v;
+}
+
 fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var refs: std.ArrayList([]const u8) = .empty;
     var filters: std.ArrayList(AttrFilter) = .empty;
     var reverse = false;
-    try parseRefsAndFilters(allocator, raw_args, &refs, &filters, &reverse, true);
+    var line_range: ?LineRange = null;
+    var line_numbers = false;
+
+    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, cat_spec);
+    for (parsed.flags.items) |flag| {
+        if (std.mem.eql(u8, flag.name, "attr")) {
+            try appendFilter(allocator, &filters, flag.value.?);
+        } else if (std.mem.eql(u8, flag.name, "pocket")) {
+            try filters.append(allocator, .{ .key = types.pocket_attr, .value = flag.value.? });
+        } else if (std.mem.eql(u8, flag.name, "reverse")) {
+            reverse = true;
+        } else if (std.mem.eql(u8, flag.name, "lines")) {
+            line_range = try parseLineRange(flag.value.?);
+        } else if (std.mem.eql(u8, flag.name, "line-numbers")) {
+            line_numbers = true;
+        }
+    }
+    for (parsed.positionals.items) |ref| try refs.append(allocator, ref);
 
     const s = try store.Store.open(allocator, .{});
     const list_opts = store.ListOptions{ .pocket = store.activePocket(allocator) };
+    const use_lines = line_range != null or line_numbers;
+    const range = line_range orelse LineRange{};
+
+    if (use_lines) {
+        var out_buf: [16384]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
+        const out = &stdout.interface;
+        if (filters.items.len > 0) {
+            if (refs.items.len > 0) return error.InvalidArgument;
+            const items = try s.list(allocator, list_opts);
+            var i: usize = 0;
+            while (i < items.items.len) : (i += 1) {
+                const idx = if (reverse) i else items.items.len - 1 - i;
+                if (matchesFilters(&items.items[idx], filters.items)) {
+                    try s.catIdLines(allocator, items.items[idx].id, range.start, range.end, line_numbers, out);
+                }
+            }
+        } else if (refs.items.len == 0) {
+            const id = try s.resolve(allocator, "", list_opts);
+            try s.catIdLines(allocator, id, range.start, range.end, line_numbers, out);
+        } else {
+            var i: usize = 0;
+            while (i < refs.items.len) : (i += 1) {
+                const idx = if (reverse) refs.items.len - 1 - i else i;
+                const id = try s.resolve(allocator, refs.items[idx], list_opts);
+                try s.catIdLines(allocator, id, range.start, range.end, line_numbers, out);
+            }
+        }
+        try stdout.flush();
+        return 0;
+    }
+
     const stdout = runtime.stdoutWriter();
     if (filters.items.len > 0) {
         if (refs.items.len > 0) return error.InvalidArgument;
@@ -1272,4 +1349,27 @@ test "grep JSON separates matches and escapes lines and IDs" {
     ctx.matched = false;
     try testing.expect(!try grepOnMatch(&ctx, 2, "hit"));
     try testing.expectEqualStrings("\n  {\"id\": \"0123456789\", \"short_id\": \"23456789\"}", writer.buffered());
+}
+
+test "parseLineRange parses inclusive, open-ended, and single-line ranges" {
+    const r1 = try parseLineRange("390:440");
+    try testing.expectEqual(@as(usize, 390), r1.start);
+    try testing.expectEqual(@as(?usize, 440), r1.end);
+
+    const r2 = try parseLineRange("10:");
+    try testing.expectEqual(@as(usize, 10), r2.start);
+    try testing.expectEqual(@as(?usize, null), r2.end);
+
+    const r3 = try parseLineRange(":20");
+    try testing.expectEqual(@as(usize, 1), r3.start);
+    try testing.expectEqual(@as(?usize, 20), r3.end);
+
+    const r4 = try parseLineRange("42");
+    try testing.expectEqual(@as(usize, 42), r4.start);
+    try testing.expectEqual(@as(?usize, 42), r4.end);
+
+    try testing.expectError(error.InvalidArgument, parseLineRange(""));
+    try testing.expectError(error.InvalidArgument, parseLineRange(":"));
+    try testing.expectError(error.InvalidArgument, parseLineRange("0:5"));
+    try testing.expectError(error.InvalidArgument, parseLineRange("10:5"));
 }

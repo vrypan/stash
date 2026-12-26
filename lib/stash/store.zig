@@ -143,6 +143,58 @@ pub const Store = struct {
         }
     }
 
+    pub fn catIdLines(
+        self: *const Store,
+        allocator: Allocator,
+        id: []const u8,
+        start_line: usize,
+        end_line: ?usize,
+        line_numbers: bool,
+        writer: anytype,
+    ) !void {
+        var file = try runtime.cwd().openFile(runtime.process_io, try self.dataPath(allocator, id), .{});
+        defer file.close(runtime.process_io);
+        var buf: [65536]u8 = undefined;
+        var line_no: usize = 1;
+        var at_line_start = true;
+
+        while (true) {
+            if (end_line) |end| if (line_no > end) break;
+            const n = try runtime.fileRead(file, &buf);
+            if (n == 0) break;
+            const data = buf[0..n];
+
+            // SIMD fast-skip entire chunks before start_line.
+            if (line_no < start_line) {
+                const nl_count = format.countByteFast(data, '\n');
+                if (line_no + nl_count < start_line) {
+                    line_no += nl_count;
+                    continue;
+                }
+            }
+
+            var pos: usize = 0;
+            while (pos < data.len) {
+                if (end_line) |end| if (line_no > end) return;
+                const nl = std.mem.indexOfScalarPos(u8, data, pos, '\n');
+                const seg_end = if (nl) |idx| idx + 1 else data.len;
+                if (line_no >= start_line) {
+                    if (line_numbers and at_line_start) {
+                        try writer.print("{d}:", .{line_no});
+                    }
+                    try writer.writeAll(data[pos..seg_end]);
+                }
+                if (nl != null) {
+                    line_no += 1;
+                    at_line_start = true;
+                } else {
+                    at_line_start = false;
+                }
+                pos = seg_end;
+            }
+        }
+    }
+
     pub fn openDataScanner(self: *const Store) !DataScanner {
         const dir = try runtime.cwd().openDir(runtime.process_io, self.paths.data, .{});
         return .{ .data_dir = dir };
