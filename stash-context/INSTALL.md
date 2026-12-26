@@ -1,0 +1,53 @@
+# Installing `stash-context` (Agent Setup Prompt)
+
+Hand this file to your coding agent (e.g., *"Read `stash-context/INSTALL.md` and install `stash-context` for this harness"*).
+
+---
+
+## Instructions for the Agent
+
+Install the `stash-context` skill—and optionally the `stash-transcript` helper and pre-compaction hook—in the right locations for **your current agent harness**.
+
+### 1. Check prerequisites
+
+- Verify `stash` is available on `PATH` (`command -v stash`). If it is missing, stop and tell the user how to install `stash` first.
+- Check if `jq` is available (`command -v jq`). It is optional: `stash-transcript` uses it to render JSONL transcripts into readable markdown and falls back to storing raw files if absent.
+
+### 2. Install the skill
+
+Locate `SKILL.md` in the same directory as this file (`stash-context/SKILL.md`) and install it as the `stash-context` skill using your harness's native skills convention:
+
+- Use your harness's standard user-level skills directory (for example, `~/.agents/skills/stash-context/SKILL.md`, `~/.claude/skills/stash-context/SKILL.md`, `~/.gemini/skills/stash-context/SKILL.md`, or the equivalent for your harness).
+- If your harness uses a different rules/instructions mechanism instead of `SKILL.md`, adapt it accordingly and tell the user where you placed it.
+- If the destination file already exists, show a brief diff or ask before overwriting.
+
+### 3. Optional: install `stash-transcript` and a pre-compaction hook
+
+Ask the user whether they also want **automatic pre-compaction transcript stashing** (and whether they want `stash-transcript` installed on `PATH`).
+
+If they say **yes**:
+
+1. **Install the helper script:** Copy `stash-context/stash-transcript` to an executable directory on `PATH` (e.g., `~/.local/bin/stash-transcript`) with mode `0755`. Warn the user if the chosen directory is not currently on `PATH`.
+2. **Wire the hook (if supported by your harness):**
+   - Check whether your harness supports a pre-compaction / pre-compression hook (for example, `PreCompact` in Claude Code's `~/.claude/settings.json`, or `PreCompress` in Gemini CLI's `~/.gemini/settings.json`).
+   - If supported, **merge** a hook command invoking:
+     ```text
+     stash-transcript --hook --agent <your-harness-name>
+     ```
+     into the existing settings file without clobbering other hooks or settings. Ask before modifying global user config if your harness requires confirmation.
+   - If your harness does not support a pre-compaction hook, skip hook configuration and let the user know they can still run `stash-transcript <file>` manually.
+
+### 4. Verify
+
+Run a quick smoke test against an isolated temporary store (never touching the user's real `~/.stash`) and clean it up afterward:
+
+```bash
+tmp=$(mktemp -d)
+printf 'smoke test\n' | STASH_DIR="$tmp" stash-transcript --agent test
+STASH_DIR="$tmp" stash ls -a ++kind -a ++agent
+rm -rf "$tmp"
+```
+
+*(Skip the `stash-transcript` test if the user opted out of Step 3.)*
+
+Report back the exact paths installed and any config files modified.
