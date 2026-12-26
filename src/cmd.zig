@@ -113,6 +113,7 @@ const grep_flags = [_]cli.FlagSpec{
     .{ .name = "ids", .short = 'l', .description = "Print only IDs of entries with matches" },
     .{ .name = "ignore-case", .short = 'i', .description = "Case-insensitive matching (ASCII)" },
     .{ .name = "json", .description = "Output matches as JSON" },
+    .{ .name = "max-count", .short = 'm', .value = .int, .value_name = "N", .description = "Stop after N matching lines per entry", .attached_short_value = true },
     .{ .name = "number", .short = 'n', .value = .int, .value_name = "N", .description = "Stop after N matching entries", .attached_short_value = true },
     .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
 };
@@ -575,6 +576,8 @@ const GrepContext = struct {
     out: *std.Io.Writer,
     json: ?*GrepJson,
     has_context: bool = false,
+    max_count: usize = 0,
+    match_count: usize = 0,
     last_line_no: usize = 0,
     matched: bool = false,
 };
@@ -632,7 +635,9 @@ fn grepOnMatch(ctx: *GrepContext, line_no: usize, line: []const u8) !bool {
         return false; // one match is enough to report the id
     }
     ctx.matched = true;
+    ctx.match_count += 1;
     try grepEmitLine(ctx, line_no, line, true);
+    if (ctx.max_count > 0 and ctx.match_count >= ctx.max_count) return false;
     return true;
 }
 
@@ -650,6 +655,7 @@ const GrepWorker = struct {
     ids_only: bool,
     before_ctx: usize,
     after_ctx: usize,
+    max_count: usize,
     id_mode: IdMode,
     json: bool,
     arena: std.heap.ArenaAllocator = undefined,
@@ -673,9 +679,10 @@ const GrepWorker = struct {
                 .out = &self.output.writer,
                 .json = if (self.json) &json_out else null,
                 .has_context = use_ctx,
+                .max_count = self.max_count,
             };
             const scan_res = if (use_ctx)
-                scanner.grepEntryWithContext(alloc, id, self.search_pattern, self.ignore_case, self.before_ctx, self.after_ctx, &ctx, grepOnContextLine)
+                scanner.grepEntryWithContext(alloc, id, self.search_pattern, self.ignore_case, self.before_ctx, self.after_ctx, self.max_count, &ctx, grepOnContextLine)
             else
                 scanner.grepEntry(alloc, id, self.search_pattern, self.ignore_case, self.ids_only, &ctx, grepOnMatch);
             scan_res catch |err| {
@@ -697,6 +704,7 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var json = false;
     var id_mode: IdMode = .short;
     var number: usize = 0;
+    var max_count: usize = 0;
     var before_ctx: usize = 0;
     var after_ctx: usize = 0;
 
@@ -725,6 +733,8 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             ignore_case = true;
         } else if (std.mem.eql(u8, flag.name, "json")) {
             json = true;
+        } else if (std.mem.eql(u8, flag.name, "max-count")) {
+            max_count = try parseUsize(flag.value.?);
         } else if (std.mem.eql(u8, flag.name, "number")) {
             number = try parseUsize(flag.value.?);
         }
@@ -788,6 +798,7 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                         .ids_only = ids_only,
                         .before_ctx = before_ctx,
                         .after_ctx = after_ctx,
+                        .max_count = max_count,
                         .id_mode = id_mode,
                         .json = json,
                     };
@@ -832,9 +843,10 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                         .out = out,
                         .json = if (json) &output else null,
                         .has_context = use_ctx,
+                        .max_count = max_count,
                     };
                     const scan_res = if (use_ctx)
-                        scanner.grepEntryWithContext(allocator, id, search_pattern, ignore_case, before_ctx, after_ctx, &ctx, grepOnContextLine)
+                        scanner.grepEntryWithContext(allocator, id, search_pattern, ignore_case, before_ctx, after_ctx, max_count, &ctx, grepOnContextLine)
                     else
                         scanner.grepEntry(allocator, id, search_pattern, ignore_case, ids_only, &ctx, grepOnMatch);
                     scan_res catch |err| {

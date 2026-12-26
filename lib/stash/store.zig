@@ -307,6 +307,7 @@ pub const DataScanner = struct {
         ignore_case: bool,
         before_ctx: usize,
         after_ctx: usize,
+        max_count: usize,
         context: anytype,
         comptime onLine: fn (@TypeOf(context), usize, []const u8, bool) anyerror!bool,
     ) !void {
@@ -327,6 +328,7 @@ pub const DataScanner = struct {
         var ring_head: usize = 0; // next write slot
         var last_emitted: usize = 0;
         var after_remaining: usize = 0;
+        var match_count: usize = 0;
 
         const processLine = struct {
             fn call(
@@ -337,14 +339,17 @@ pub const DataScanner = struct {
                 icase: bool,
                 b_ctx: usize,
                 a_ctx: usize,
+                m_cap: usize,
                 ring_slice: []RingSlot,
                 r_count: *usize,
                 r_head: *usize,
                 last_emit: *usize,
                 a_rem: *usize,
+                m_cnt: *usize,
                 ctx: @TypeOf(context),
             ) !bool {
-                const matched = findPattern(line, pat, icase) != null;
+                const cap_reached = m_cap > 0 and m_cnt.* >= m_cap;
+                const matched = !cap_reached and findPattern(line, pat, icase) != null;
                 if (matched) {
                     if (b_ctx > 0 and r_count.* > 0) {
                         const start_idx = if (r_count.* == b_ctx) r_head.* else 0;
@@ -361,8 +366,11 @@ pub const DataScanner = struct {
                     }
                     const keep = try onLine(ctx, lno, line, true);
                     last_emit.* = lno;
+                    m_cnt.* += 1;
                     a_rem.* = a_ctx;
-                    return keep;
+                    if (!keep) return false;
+                    if (m_cap > 0 and m_cnt.* >= m_cap and a_rem.* == 0) return false;
+                    return true;
                 }
                 if (a_rem.* > 0) {
                     a_rem.* -= 1;
@@ -370,8 +378,10 @@ pub const DataScanner = struct {
                         if (!try onLine(ctx, lno, line, false)) return false;
                         last_emit.* = lno;
                     }
+                    if (cap_reached and a_rem.* == 0) return false;
                     return true;
                 }
+                if (cap_reached) return false;
                 if (b_ctx > 0) {
                     const slot = &ring_slice[r_head.*];
                     slot.line_no = lno;
@@ -408,11 +418,13 @@ pub const DataScanner = struct {
                     ignore_case,
                     before_ctx,
                     after_ctx,
+                    max_count,
                     ring,
                     &ring_count,
                     &ring_head,
                     &last_emitted,
                     &after_remaining,
+                    &match_count,
                     context,
                 );
                 self.line_buf.clearRetainingCapacity();
@@ -433,11 +445,13 @@ pub const DataScanner = struct {
                 ignore_case,
                 before_ctx,
                 after_ctx,
+                max_count,
                 ring,
                 &ring_count,
                 &ring_head,
                 &last_emitted,
                 &after_remaining,
+                &match_count,
                 context,
             );
         }
