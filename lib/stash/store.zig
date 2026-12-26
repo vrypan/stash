@@ -256,14 +256,36 @@ pub const DataScanner = struct {
         return format.indexOfFast(haystack, pattern);
     }
 
+    fn findAnyPattern(haystack: []const u8, patterns: []const []const u8, ignore_case: bool) ?usize {
+        if (patterns.len == 1) return findPattern(haystack, patterns[0], ignore_case);
+        var best: ?usize = null;
+        for (patterns) |pat| {
+            const limit = if (best) |b| @min(haystack.len, b + pat.len) else haystack.len;
+            if (findPattern(haystack[0..limit], pat, ignore_case)) |pos| {
+                if (best == null or pos < best.?) {
+                    best = pos;
+                    if (pos == 0) return 0;
+                }
+            }
+        }
+        return best;
+    }
+
+    fn matchesAnyPattern(line: []const u8, patterns: []const []const u8, ignore_case: bool) bool {
+        for (patterns) |pat| {
+            if (findPattern(line, pat, ignore_case) != null) return true;
+        }
+        return false;
+    }
+
     /// Open `id` once via `openat`, skip binary entries (NUL in first 4 KiB),
-    /// and scan chunks for `pattern` (must already be ASCII-lowercased when `ignore_case` is true).
+    /// and scan chunks for any of `patterns` (must already be ASCII-lowercased when `ignore_case` is true).
     /// Only splits and invokes `onMatch` for lines that actually match.
     pub fn grepEntry(
         self: *DataScanner,
         allocator: Allocator,
         id: []const u8,
-        pattern: []const u8,
+        patterns: []const []const u8,
         ignore_case: bool,
         ids_only: bool,
         context: anytype,
@@ -291,7 +313,7 @@ pub const DataScanner = struct {
                 if (std.mem.indexOfScalar(u8, data, '\n')) |end| {
                     try self.line_buf.appendSlice(allocator, data[0..end]);
                     const line = std.mem.trim(u8, self.line_buf.items, "\r");
-                    if (findPattern(line, pattern, ignore_case) != null) {
+                    if (matchesAnyPattern(line, patterns, ignore_case)) {
                         const keep_going = try onMatch(context, line_no, line);
                         if (!keep_going) return;
                     }
@@ -316,7 +338,7 @@ pub const DataScanner = struct {
 
             var scan_pos: usize = 0;
             while (scan_pos < complete.len) {
-                const rel_hit = findPattern(complete[scan_pos..], pattern, ignore_case) orelse break;
+                const rel_hit = findAnyPattern(complete[scan_pos..], patterns, ignore_case) orelse break;
                 const hit = scan_pos + rel_hit;
                 const line_start = if (std.mem.lastIndexOfScalar(u8, complete[scan_pos..hit], '\n')) |nl|
                     scan_pos + nl + 1
@@ -327,7 +349,7 @@ pub const DataScanner = struct {
                 }
                 const line_end = std.mem.indexOfScalarPos(u8, complete, hit, '\n').?;
                 const line = std.mem.trim(u8, complete[line_start..line_end], "\r");
-                if (findPattern(line, pattern, ignore_case) != null) {
+                if (matchesAnyPattern(line, patterns, ignore_case)) {
                     const keep_going = try onMatch(context, line_no, line);
                     if (!keep_going) return;
                 }
@@ -342,7 +364,7 @@ pub const DataScanner = struct {
 
         if (self.line_buf.items.len > 0) {
             const line = std.mem.trim(u8, self.line_buf.items, "\r");
-            if (findPattern(line, pattern, ignore_case) != null) {
+            if (matchesAnyPattern(line, patterns, ignore_case)) {
                 _ = try onMatch(context, line_no, line);
             }
         }
@@ -355,7 +377,7 @@ pub const DataScanner = struct {
         self: *DataScanner,
         allocator: Allocator,
         id: []const u8,
-        pattern: []const u8,
+        patterns: []const []const u8,
         ignore_case: bool,
         before_ctx: usize,
         after_ctx: usize,
@@ -387,7 +409,7 @@ pub const DataScanner = struct {
                 alloc: Allocator,
                 lno: usize,
                 line: []const u8,
-                pat: []const u8,
+                pats: []const []const u8,
                 icase: bool,
                 b_ctx: usize,
                 a_ctx: usize,
@@ -401,7 +423,7 @@ pub const DataScanner = struct {
                 ctx: @TypeOf(context),
             ) !bool {
                 const cap_reached = m_cap > 0 and m_cnt.* >= m_cap;
-                const matched = !cap_reached and findPattern(line, pat, icase) != null;
+                const matched = !cap_reached and matchesAnyPattern(line, pats, icase);
                 if (matched) {
                     if (b_ctx > 0 and r_count.* > 0) {
                         const start_idx = if (r_count.* == b_ctx) r_head.* else 0;
@@ -466,7 +488,7 @@ pub const DataScanner = struct {
                     allocator,
                     line_no,
                     line,
-                    pattern,
+                    patterns,
                     ignore_case,
                     before_ctx,
                     after_ctx,
@@ -493,7 +515,7 @@ pub const DataScanner = struct {
                 allocator,
                 line_no,
                 line,
-                pattern,
+                patterns,
                 ignore_case,
                 before_ctx,
                 after_ctx,

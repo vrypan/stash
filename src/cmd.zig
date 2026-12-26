@@ -117,11 +117,12 @@ const grep_flags = [_]cli.FlagSpec{
     .{ .name = "json", .description = "Output matches as JSON" },
     .{ .name = "max-count", .short = 'm', .value = .int, .value_name = "N", .description = "Stop after N matching lines per entry", .attached_short_value = true },
     .{ .name = "number", .short = 'n', .value = .int, .value_name = "N", .description = "Stop after N matching entries", .attached_short_value = true },
+    .{ .name = "pattern", .short = 'e', .value = .string, .value_name = "PATTERN", .description = "Substring to search for (repeatable, OR semantics)", .repeatable = true, .attached_short_value = true },
     .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
 };
 
 const grep_arguments = [_]cli.ArgumentSpec{
-    .{ .name = "PATTERN", .description = "Substring to search for in entry data", .required = true },
+    .{ .name = "PATTERN", .description = "Substring to search for in entry data" },
 };
 
 pub const commands = [_]cli.CommandEntry{
@@ -184,7 +185,7 @@ pub const attr_spec = cli.CommandSpec{ .name = "attr", .description = "Show or u
 pub const attrs_spec = cli.CommandSpec{ .name = "attrs", .description = "List attribute keys across the stash", .usage = "stash attrs [options] [KEY]", .flags = &attrs_flags, .arguments = &attrs_arguments };
 pub const path_spec = cli.CommandSpec{ .name = "path", .description = "Print stash paths", .usage = "stash path [options] [REF]", .flags = &path_flags, .arguments = &path_arguments };
 pub const rm_spec = cli.CommandSpec{ .name = "rm", .description = "Remove entries", .usage = "stash rm [options] [REF]...", .flags = &rm_flags, .arguments = &ref_arguments };
-pub const grep_spec = cli.CommandSpec{ .name = "grep", .description = "Search entry data for a substring", .usage = "stash grep [options] PATTERN", .flags = &grep_flags, .arguments = &grep_arguments };
+pub const grep_spec = cli.CommandSpec{ .name = "grep", .description = "Search entry data for a substring", .usage = "stash grep [options] [PATTERN]", .flags = &grep_flags, .arguments = &grep_arguments };
 
 const LsCliOptions = struct {
     id: IdMode = .short,
@@ -727,7 +728,7 @@ fn grepOnContextLine(ctx: *GrepContext, line_no: usize, line: []const u8, is_mat
 const GrepWorker = struct {
     data_dir: std.Io.Dir,
     ids: []const []const u8,
-    search_pattern: []const u8,
+    search_patterns: []const []const u8,
     ignore_case: bool,
     ids_only: bool,
     before_ctx: usize,
@@ -759,9 +760,9 @@ const GrepWorker = struct {
                 .max_count = self.max_count,
             };
             const scan_res = if (use_ctx)
-                scanner.grepEntryWithContext(alloc, id, self.search_pattern, self.ignore_case, self.before_ctx, self.after_ctx, self.max_count, &ctx, grepOnContextLine)
+                scanner.grepEntryWithContext(alloc, id, self.search_patterns, self.ignore_case, self.before_ctx, self.after_ctx, self.max_count, &ctx, grepOnContextLine)
             else
-                scanner.grepEntry(alloc, id, self.search_pattern, self.ignore_case, self.ids_only, &ctx, grepOnMatch);
+                scanner.grepEntry(alloc, id, self.search_patterns, self.ignore_case, self.ids_only, &ctx, grepOnMatch);
             scan_res catch |err| {
                 if (err == error.OutOfMemory) {
                     self.oom = true;
@@ -776,6 +777,7 @@ const GrepWorker = struct {
 
 fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var filters: std.ArrayList(AttrFilter) = .empty;
+    var raw_patterns: std.ArrayList([]const u8) = .empty;
     var ignore_case = false;
     var ids_only = false;
     var json = false;
@@ -786,7 +788,7 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var after_ctx: usize = 0;
 
     const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, grep_spec);
-    const pattern = parsed.positionals.items[0];
+    for (parsed.positionals.items) |pos| try raw_patterns.append(allocator, pos);
     for (parsed.flags.items) |flag| {
         if (std.mem.eql(u8, flag.name, "after-context")) {
             after_ctx = try parseUsize(flag.value.?);
@@ -798,6 +800,8 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             const n = try parseUsize(flag.value.?);
             before_ctx = n;
             after_ctx = n;
+        } else if (std.mem.eql(u8, flag.name, "pattern")) {
+            try raw_patterns.append(allocator, flag.value.?);
         } else if (std.mem.eql(u8, flag.name, "pocket")) {
             try filters.append(allocator, .{ .key = types.pocket_attr, .value = flag.value.? });
         } else if (std.mem.eql(u8, flag.name, "id")) {
@@ -816,6 +820,21 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             number = try parseUsize(flag.value.?);
         }
     }
+    if (raw_patterns.items.len == 0) return error.InvalidArgument;
+
+    // Filter out patterns containing '\n' (can never match a single line) and pre-lowercase for -i.
+    var search_patterns_list: std.ArrayList([]const u8) = .empty;
+    for (raw_patterns.items) |pat| {
+        if (std.mem.indexOfScalar(u8, pat, '\n') != null) continue;
+        if (ignore_case) {
+            const lower = try allocator.alloc(u8, pat.len);
+            for (pat, 0..) |b, idx| lower[idx] = std.ascii.toLower(b);
+            try search_patterns_list.append(allocator, lower);
+        } else {
+            try search_patterns_list.append(allocator, pat);
+        }
+    }
+    const search_patterns = search_patterns_list.items;
 
     const s = try store.Store.open(allocator, .{});
     const pocket = store.activePocket(allocator);
@@ -840,14 +859,7 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var matched_entries: usize = 0;
     if (json) try output.out.writeByte('[');
 
-    // Line-oriented grep can never match a pattern containing '\n'.
-    if (std.mem.indexOfScalar(u8, pattern, '\n') == null and target_ids.len > 0) {
-        const search_pattern = if (ignore_case) blk: {
-            const lower = try allocator.alloc(u8, pattern.len);
-            for (pattern, 0..) |b, idx| lower[idx] = std.ascii.toLower(b);
-            break :blk lower;
-        } else pattern;
-
+    if (search_patterns.len > 0 and target_ids.len > 0) {
         if (runtime.cwd().openDir(runtime.process_io, s.paths.data, .{})) |data_dir_val| {
             var data_dir = data_dir_val;
             defer data_dir.close(runtime.process_io);
@@ -870,7 +882,7 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                     workers[w] = .{
                         .data_dir = data_dir,
                         .ids = target_ids[start..end],
-                        .search_pattern = search_pattern,
+                        .search_patterns = search_patterns,
                         .ignore_case = ignore_case,
                         .ids_only = ids_only,
                         .before_ctx = before_ctx,
@@ -923,9 +935,9 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                         .max_count = max_count,
                     };
                     const scan_res = if (use_ctx)
-                        scanner.grepEntryWithContext(allocator, id, search_pattern, ignore_case, before_ctx, after_ctx, max_count, &ctx, grepOnContextLine)
+                        scanner.grepEntryWithContext(allocator, id, search_patterns, ignore_case, before_ctx, after_ctx, max_count, &ctx, grepOnContextLine)
                     else
-                        scanner.grepEntry(allocator, id, search_pattern, ignore_case, ids_only, &ctx, grepOnMatch);
+                        scanner.grepEntry(allocator, id, search_patterns, ignore_case, ids_only, &ctx, grepOnMatch);
                     scan_res catch |err| {
                         // Skip unreadable entries, but never silently drop a failed stdout write.
                         if (stdout.err) |write_err| return write_err;
