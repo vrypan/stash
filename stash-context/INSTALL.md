@@ -8,6 +8,8 @@ Hand this file to your coding agent (e.g., *"Read `stash-context/INSTALL.md` and
 
 Install the `stash-context` skill—and optionally the `stash-transcript` helper and pre-compaction hook—in the right locations for **your current agent harness**.
 
+All entries use a dedicated shared agent store (`STASH_AGENTS_DIR`, default `~/.local/share/stash-agents`) scoped by `pocket=<repo|global>`, keeping the user's personal `~/.stash` untouched.
+
 ### 1. Check prerequisites
 
 - Verify `stash` is available on `PATH` (`command -v stash`). If it is missing, stop and tell the user how to install `stash` first.
@@ -39,12 +41,12 @@ If they say **yes**:
 
 ### 4. Verify
 
-Run a quick smoke test against an isolated temporary store (never touching the user's real `~/.stash`) and clean it up afterward:
+Run a quick smoke test against an isolated temporary store (never touching `~/.stash` or `~/.local/share/stash-agents`) and clean it up afterward:
 
 ```bash
 tmp=$(mktemp -d)
-printf 'smoke test\n' | STASH_DIR="$tmp" stash-transcript --agent test
-STASH_DIR="$tmp" stash ls -a ++kind -a ++agent
+printf 'smoke test\n' | STASH_AGENTS_DIR="$tmp" stash-transcript --pocket test-proj --agent test
+STASH_DIR="$tmp" stash ls --pocket test-proj -a ++kind -a ++agent
 rm -rf "$tmp"
 ```
 

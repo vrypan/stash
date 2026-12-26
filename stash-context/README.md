@@ -1,0 +1,69 @@
+# `stash-context`
+
+An agent-agnostic skill and helper script for parking exploratory conversations into `stash`—so you can rewind or compact your active chat without losing the work—and optionally auto-stashing raw transcripts before compaction.
+
+Everything is stored in a dedicated shared agent store (`~/.local/share/stash-agents`, overridable via `STASH_AGENTS_DIR`) so agent entries stay out of your personal `~/.stash` while remaining shared across all agents you use (Claude Code, Gemini CLI, Codex, Antigravity, etc.).
+
+## Prerequisites
+
+- `stash` on your `PATH`
+- `jq` *(optional; lets `stash-transcript` render JSONL session logs into readable markdown instead of storing raw JSONL)*
+
+## Install
+
+Instead of a harness-specific install script, let your agent install it using [INSTALL.md](INSTALL.md). Paste this into any coding agent:
+
+> Read `stash-context/INSTALL.md` and install `stash-context` for this harness.
+
+The agent will place `SKILL.md` in its native skills directory, optionally install `stash-transcript` on `PATH` and wire a pre-compaction hook if supported, and run an isolated smoke test.
+
+## Usage
+
+### Park a tangent before rewinding or compacting
+
+When an exploration reaches a dead end or you want to save it for later, tell your agent:
+
+- *"Stash this part of the conversation."*
+- *"Park this exploration for later."*
+
+The agent distills the tangent (question, key findings with file/line refs, outcome, next steps) into a write-once snapshot and replies with its short ID (e.g. `wve1pgsd`). You can then:
+- **Rewind** past the tangent (reclaims context while keeping your prompt cache hot), or
+- Run **`/compact`** keeping only the stash ID as a pointer.
+
+### Recall later (in any session or agent)
+
+- *"Check what we stashed about in-place mutations."*
+- *"Pull up stash `wve1pgsd`."*
+
+### Inspect or prune from your terminal
+
+```bash
+# List parked context for a project
+STASH_DIR=~/.local/share/stash-agents stash ls --pocket my-repo -a kind=context --format '%i  %dh  %a{status}  %a{name}  %p\n'
+
+# Search across all projects
+STASH_DIR=~/.local/share/stash-agents stash grep -i "timeout" -a kind=context
+
+# Read an entry
+STASH_DIR=~/.local/share/stash-agents stash cat <id>
+
+# Prune older auto-saved transcripts
+STASH_DIR=~/.local/share/stash-agents stash rm -a kind=transcript --before @20
+```
+
+## Storage conventions
+
+| Mechanism | Purpose | Values |
+| --- | --- | --- |
+| `STASH_AGENTS_DIR` | Shared store for all agents | `~/.local/share/stash-agents` (default) |
+| `pocket` | Project scope | `<git-repo-name>` or `global` |
+| `kind` | Entry type | `context` (distilled), `transcript` (pre-compact log) |
+| `name` | Stable slug (for `context`) | e.g. `in-place-mutations` |
+| `status` | Lifecycle (for `context`) | `parked`, `abandoned`, `reference` |
+| `agent` | Provenance | e.g. `claude`, `gemini`, `codex` |
+
+## Files
+
+- [SKILL.md](SKILL.md) — skill instructions loaded by the agent
+- [INSTALL.md](INSTALL.md) — setup prompt for agents to install the skill and optional hook
+- [stash-transcript](stash-transcript) — standalone CLI and pre-compaction hook helper for stashing session transcripts

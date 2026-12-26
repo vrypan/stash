@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# stash-transcript — stash a session transcript (JSONL or plain text) into `stash`.
+# stash-transcript — stash a session transcript (JSONL or plain text) into the
+# shared agent stash store.
+#
+# Uses STASH_AGENTS_DIR (default: ~/.local/share/stash-agents) as STASH_DIR so
+# agent entries never pollute the user's ~/.stash. Entries are scoped by
+# pocket=<repo|global> and tagged with kind=transcript.
 #
 # Works both as a pre-compaction hook (reading hook JSON from stdin) and as a
 # standalone CLI:
@@ -14,7 +19,7 @@
 set -uo pipefail
 
 hook_mode=0
-repo=""
+pocket=""
 session_id=""
 trigger=""
 agent=""
@@ -24,16 +29,17 @@ file_arg=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --hook) hook_mode=1; shift ;;
-    --repo) repo="${2:-}"; shift 2 ;;
+    --pocket) pocket="${2:-}"; shift 2 ;;
     --session) session_id="${2:-}"; shift 2 ;;
     --trigger) trigger="${2:-}"; shift 2 ;;
     --agent) agent="${2:-}"; shift 2 ;;
     --cwd) cwd="${2:-}"; shift 2 ;;
     -h|--help)
       cat <<'EOF'
-Usage: stash-transcript [--hook] [--repo NAME] [--session ID] [--trigger TYPE] [--agent NAME] [FILE]
+Usage: stash-transcript [--hook] [--pocket NAME] [--session ID] [--trigger TYPE] [--agent NAME] [FILE]
 
-Stash an agent session transcript with kind=transcript.
+Stash an agent session transcript into STASH_AGENTS_DIR (default: ~/.local/share/stash-agents)
+with pocket=<repo|global> and kind=transcript.
   - With FILE: reads and renders JSONL (or stores raw text/markdown).
   - With --hook (or JSON on stdin containing transcript_path): parses hook payload.
   - With piped non-hook stdin: stashes stdin directly.
@@ -71,16 +77,21 @@ if [ -z "$file_arg" ] && [ ! -t 0 ]; then
   fi
 fi
 
-if [ -z "$repo" ]; then
-  repo="global"
-  if [ -n "$cwd" ] && top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)"; then
-    repo="$(basename "$top")"
+if [ -z "$pocket" ]; then
+  if [ -n "${STASH_POCKET:-}" ]; then
+    pocket="$STASH_POCKET"
+  elif [ -n "$cwd" ] && top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)"; then
+    pocket="$(basename "$top")"
   elif top="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-    repo="$(basename "$top")"
+    pocket="$(basename "$top")"
+  else
+    pocket="global"
   fi
 fi
 
-args=(-a kind=transcript -a "repo=$repo")
+store_dir="${STASH_AGENTS_DIR:-$HOME/.local/share/stash-agents}"
+
+args=(--pocket "$pocket" -a kind=transcript)
 [ -n "$session_id" ] && args+=(-a "session=$session_id")
 [ -n "$trigger" ] && args+=(-a "trigger=$trigger")
 [ -n "$agent" ] && args+=(-a "agent=$agent")
@@ -88,7 +99,7 @@ args=(-a kind=transcript -a "repo=$repo")
 # If piped plain text/markdown (not a hook payload), stash directly.
 if [ -z "$file_arg" ]; then
   [ -z "$stdin_payload" ] && fail_or_ok 1
-  printf '%s\n' "$stdin_payload" | stash push "${args[@]}" >/dev/null 2>&1 || fail_or_ok 1
+  printf '%s\n' "$stdin_payload" | STASH_DIR="$store_dir" stash push "${args[@]}" >/dev/null 2>&1 || fail_or_ok 1
   exit 0
 fi
 
@@ -129,9 +140,9 @@ if command -v jq >/dev/null 2>&1; then
 fi
 
 if [ -n "$rendered" ]; then
-  printf '%s\n' "$rendered" | stash push "${args[@]}" >/dev/null 2>&1 || fail_or_ok 1
+  printf '%s\n' "$rendered" | STASH_DIR="$store_dir" stash push "${args[@]}" >/dev/null 2>&1 || fail_or_ok 1
 else
-  stash push "${args[@]}" "$file_arg" >/dev/null 2>&1 || fail_or_ok 1
+  STASH_DIR="$store_dir" stash push "${args[@]}" "$file_arg" >/dev/null 2>&1 || fail_or_ok 1
 fi
 
 exit 0
