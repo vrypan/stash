@@ -64,7 +64,7 @@ Wraps the local `stash` binary and records a `type` attribute using the system
 `file` command after the entry is created.
 
 > [!NOTE]
-> brew installs it in `$(brew --prefix)/share/stash/scripts/stash-push-type.zsh`
+> brew installs it in `$(brew --prefix)/share/stash/scripts/stash-push-type`
 
 After you add it to your path:
 
@@ -81,15 +81,10 @@ type    image/gif
 ```
 ## `stash-bookmark`
 
-This used to be a shell script, but I'm using it extensively and the script
-was becoming too complex and error-prone. I rewrote it as a binary to make it
-easier to use and maintain.
-
-`stash-bookmark` is a bookmark managger that uses stash to store bookmarks.
-It is built and installed alongside `stash` and stores pages under the
-`bookmarks` pocket, with `url` and `title` attributes. The content of the page
-is stored as the entry's text content, which lets you search for bookmarks by
-content too.
+`stash-bookmark` is a bookmark manager built on `stash`.
+It is installed alongside `stash` and stores pages in the `bookmarks` pocket
+with `url` and `title` attributes, saving the page text as the entry body so
+you can search bookmarks by content too.
 
 > [!NOTE]
 > brew installs it in `$(brew --prefix)/bin/stash-bookmark`

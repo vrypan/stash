@@ -5,33 +5,32 @@
 ```text
 stash [file]
 stash push [file]
-stash push --replace <id|n|@n> [file]
 stash tee
-stash path [id|n|@n]
-stash attr <id|n|@n>
-stash attrs [--count]
-stash cat [id|n|@n]
-stash grep <pattern>
+stash cat [ref...]
 stash ls
-stash rm <id|n|@n>...
-stash rm --before <id|@n>
-stash rm -a <name|name=value>
+stash grep [pattern]
+stash attr <ref> [key|key=value...]
+stash attrs [key]
+stash path [ref]
+stash rm [ref...]
 ```
 
 Without a subcommand, `stash` uses smart mode:
 - in the middle of a pipeline, it behaves like `stash tee`
 - otherwise, it behaves like `stash push`
-## Push And Tee
 
-`stash push` always stores input and returns the new entry ID only if asked:
+## Push and Tee
+
+`stash push` stores stdin or a file and prints the new entry ID only when asked:
 
 ```bash
 stash push file.txt
+stash push -a source=api -a stage=raw file.txt
+stash push --pocket work file.txt
 stash push --print=stdout file.txt
-stash push --print=stderr file.txt
 ```
 
-`stash tee` always stores input and forwards it to stdout:
+`stash tee` stores stdin and forwards it unchanged to stdout:
 
 ```bash
 some-command | stash tee | next-command
@@ -39,192 +38,156 @@ some-command | stash tee --print=stderr | next-command
 some-command | stash tee --save-on-error=false | next-command
 ```
 
-`--print` controls where the generated entry ID is emitted:
-- `--print=stdout` or `--print=1`
-- `--print=stderr` or `--print=2`
-- `--print=null` or `--print=0`
+Options shared by `stash`, `stash push`, and `stash tee`:
+- `-a, --attr <key=value>` sets an attribute (repeatable)
+- `--pocket <VALUE>` is shorthand for `-a pocket=VALUE` (repeatable)
+- `--print <TARGET>` controls where the generated entry ID is printed: `stdout` (`1`), `stderr` (`2`), or `null` (`0`, default)
+- `--save-on-error[=BOOL]` defaults to `true`; saves captured bytes with `partial=true` if input is interrupted (e.g. `Ctrl-C`)
+- `--replace <REF>` stores the input as a new entry, copies `<REF>`'s user attributes onto it, then removes `<REF>`
 
-Notes:
-- default is `--print=null`
-- bare `stash` uses the same `--print` flag and passes it through to the
-  implicit `push` or `tee` mode it selects
-- `stash tee` defaults to `--save-on-error=true`
-- `--save-on-error=false` disables saving interrupted input such as `Ctrl-C`
-- downstream broken pipes are treated as normal exits
-- when a broken pipe happens after input was captured, `stash tee` keeps the
-  saved entry
+Notes on `--replace`:
+- explicit `-a`/`--pocket` flags and the automatic `filename` attribute override inherited attributes
+- the new entry gets a fresh `id`, `ts`, `size`, and `preview`; `partial` is never inherited
+- `<REF>` is removed only after the new entry is completely written; if input is interrupted, `<REF>` is kept alongside the partial entry
 
-`--replace <REF>` stores the input as a new entry, copies the referenced
-entry's user attributes onto it (explicit `-a`/`--pocket` flags and the
-automatic `filename` attribute take precedence), and then removes the
-referenced entry:
+Notes on broken pipes in `stash tee`:
+- downstream broken pipes exit `0`
+- any captured input is kept as a saved entry
+
+## Cat
+
+Print raw entry data to stdout:
 
 ```bash
-echo '{"theme":"dark"}' | stash push --replace @1
-stash push --replace wve1pgsd updated.json
+stash cat
+stash cat @1 @2
+stash cat wpc43xd3
+stash cat --lines 10:25 @1
+stash cat -N --headers @1 @2
+stash cat -a kind=note --reverse
+stash cat --json @1
 ```
 
-Notes:
-- the new entry gets a fresh `id`, `ts`, `size`, and `preview`
-- `partial` is never inherited
-- the referenced entry is removed only after the new entry is fully stored
-- if input is interrupted and a partial entry is saved, the referenced entry
-  is **kept** alongside the partial one
+Options:
+- `[REF]...` prints one or more entries by ID, stack ref (`@1`), or stack number (`1`); with no ref or filter, prints `@1`
+- `-a, --attr <FILTER>` filters entries by `name` or `name=value` (repeatable, AND semantics)
+- `--pocket <VALUE>` is shorthand for `-a pocket=VALUE` (repeatable)
+- `-H, --headers` prints a delimiter header before each entry
+- `-N, --line-numbers` prefixes each line with its 1-based line number
+- `--lines <START:END>` prints only lines in the 1-based inclusive range `START:END`
+- `-r, --reverse` prints matching entries oldest first
+- `--json` outputs entries as JSON with metadata and data
 
 ## Attr
 
-Show all stored entry fields:
+Show or update attributes on a single entry:
 
 ```bash
 stash attr wpc43xd3
-stash attr 01kn2ahqhr738w84t3wpc43xd3
-```
-
-This prints reserved fields such as `id`, `ts`, and `size`, plus any
-user-defined attributes.
-
-Read a single field:
-
-```bash
 stash attr @1 source
-```
-
-Set attributes:
-
-```bash
+stash attr @1 source stage
 stash attr @1 source=usgs stage=raw
 stash attr @1 --unset stage
-```
-
-Reserved fields such as `id`, `ts`, and `size` are read-only. Other
-attributes are writable directly with `key=value` and removable with
-`--unset`.
-
-Read multiple fields:
-
-```bash
-stash attr @1 source stage
-```
-
-Use `--json` to print the full flat attribute object:
-
-```bash
+stash attr @1 --preview
 stash attr @1 --json
-```
-
-Use `--separator` to change the delimiter in the default text output:
-
-```bash
 stash attr @1 --separator='='
 ```
 
+Notes:
+- with no key arguments, prints reserved fields (`id`, `ts`, `size`) plus all user-defined attributes
+- reserved fields are read-only; user attributes are set with `key=value` and removed with `--unset <KEY>` (repeatable)
+- `-p, --preview` includes the `preview` pseudo-attribute
+- `--separator <SEP>` changes the key/value delimiter in text output (default: tab)
+- `--json` outputs a flat JSON object
+
 ## Attrs
 
-List attribute keys seen across the stash:
+List user-defined attribute keys or values across the stash:
 
 ```bash
 stash attrs
-stash attrs <key>
 stash attrs --count
-stash attrs <key> --count
+stash attrs pocket
+stash attrs pocket --count
 ```
 
 Notes:
 - `stash attrs` prints one attribute key per line
-- `stash attrs --count` prints `key<TAB>count`
-- `stash attrs <key>` prints distinct values for that attribute, one per line
-- `stash attrs <key> --count` prints `value<TAB>count`
-- this command lists user-defined attribute keys stored in entry attrs
-- use `stash ls -a key` to see matching entries
-- use `stash attr <ref>` to inspect the attributes of one specific entry
+- `stash attrs <key>` prints distinct values for that key
+- `--count` appends `<TAB><count>` to each line
 
 ## Grep
 
-Search entry data for a literal substring:
+Search entry data for literal substrings:
 
 ```bash
 stash grep needle
-stash grep needle -i
-stash grep needle -a kind=memory
+stash grep -i needle
+stash grep -e foo -e bar
+stash grep needle -a kind=note
+stash grep needle -C 2 -m 5
 stash grep needle -l
-stash grep needle -n 1
-stash grep needle --id=full
 stash grep needle --json
 ```
 
+Options:
+- `[PATTERN]` literal substring to search for (optional when `-e` is used)
+- `-e, --pattern <PATTERN>` literal substring to match (repeatable, OR semantics)
+- `-i, --ignore-case` ASCII case-insensitive matching
+- `-a, --attr <FILTER>` filters entries by `name` or `name=value` before reading data (repeatable, AND semantics)
+- `--pocket <VALUE>` is shorthand for `-a pocket=VALUE` (repeatable)
+- `-A, --after-context <N>`, `-B, --before-context <N>`, `-C, --context <N>` print surrounding context lines
+- `-m, --max-count <N>` stops after `N` matching lines per entry
+- `-n, --number <N>` stops after `N` matching entries (newest first)
+- `-l, --ids` prints only IDs of entries with at least one match
+- `--id <short|full>` controls the ID column (default `short`)
+- `--json` outputs a JSON array of `{id, short_id, line_no, line}` objects (or `{id, short_id}` with `-l`)
+
 Notes:
-- matching is a plain literal substring, not a regular expression or glob;
-  for regex search use the `stash-rg` script in `scripts/`
-- `-i/--ignore-case` matches case-insensitively (ASCII)
-- `-a name` / `-a name=value` narrow the searched entries by attribute
-  (repeatable, AND semantics); `--pocket VALUE` is shorthand for
-  `-a pocket=VALUE`. Filtered-out entries are never opened, so tagging
-  entries keeps searches fast without an index.
-- default output is one line per match: `<id>:<line_no>:<line>`, entries
-  newest-first
-- `-l/--ids` prints only the IDs of entries that have at least one match
-- `--id=short|full` controls the ID column (default `short`; `pos` is not
-  supported)
-- `-n N` stops after N matching entries (newest first)
-- `--json` emits a JSON array of `{id, short_id, line_no, line}` objects
-  (with `-l`, `{id, short_id}` objects)
-- entries whose first data block contains a NUL byte are treated as binary
-  and skipped
-- exit status is `0` when there is at least one match, `1` when there are
-  none (like `grep`)
+- matching is literal substring search, not regex; for regex search, use `scripts/stash-rg`
+- default output is `<id>:<line_no>:<line>`, newest entries first
+- binary entries (NUL byte in the first block) are skipped
+- exit status is `0` when at least one match is found, `1` when none
 
 ## ls
 
-`stash ls` prints entry identifiers only:
+List entries, newest first:
 
 ```bash
 stash ls
-stash ls --id=full
-stash ls --id=pos
-```
-
-Add columns explicitly:
-
-```bash
-stash ls --attrs=list
-stash ls --date
-stash ls --size
-stash ls --name
-stash ls --preview
-stash ls --headers --date --size
-stash ls --json
-stash ls --format '%i\t%dh\t%sh\t%a{filename}\n'
-stash ls --bytes --name
-stash ls --size --bytes
-stash ls -a +source -a +stage
-stash ls -a source -a +source
-```
-
-`--long` is shorthand for `--date --size --attrs=flag --preview`:
-
-```bash
 stash ls -l
+stash ls --date --size --name
+stash ls --headers --date --size --attrs=list
+stash ls -a ++source -a +stage
+stash ls --before @5 -n 10
+stash ls --format '%i\t%dh\t%sh\t%a{filename}\n'
+stash ls --json
 ```
 
-Notes:
-- `--date` shows an ls-style date column
-- `--size` shows a human-readable size column
-- `--bytes` shows a raw byte-count column
-- `--size` and `--bytes` can be used together
-- `--headers` prints a header row for tabular output
-- `-w` and `--width` limit each table or format line to a display width; `0`
-  uses the terminal width when available
-- `--attrs=list` shows attribute values inline
-- `--attrs=count` shows a per-entry count of user-defined attrs
-- `--attrs=flag` shows `*` when an entry has one or more user attrs
-- `-a name` filters to entries where the attribute is set
-- `-a name=value` filters to entries where the attribute equals that value
-- `-a +name` selects an attribute for display
-- `-a ++name` is shorthand for `-a name -a +name`
-- `-a ++name=value` is shorthand for `-a name=value -a +name`
-- `--id=short|full|pos` controls the first column in tabular output
-- `--format FORMAT` prints each entry with a format string instead of the
-  tabular layout; include `\n` in the format when you want one line per entry
+Options:
+- `-l, --long` shorthand for `--date --size --attrs=flag --preview`
+- `--id <short|full|pos>` ID column format (default `short`)
+- `--date` ls-style date column
+- `--size` human-readable size column
+- `--bytes` raw byte-count column (can be combined with `--size`)
+- `--name` `filename` attribute column
+- `-p, --preview` compact content preview
+- `--attrs <none|list|count|flag>` inline attribute display (`flag` shows `*` if any user attrs exist)
+- `-a, --attr <ATTR>` filter or display attributes (repeatable):
+  - `name` — filter to entries where `name` is set
+  - `name=value` — filter to entries where `name` equals `value`
+  - `+name` — display `name` as a column
+  - `++name` — shorthand for `-a name -a +name`
+  - `++name=value` — shorthand for `-a name=value -a +name`
+- `--pocket <VALUE>` shorthand for `-a pocket=VALUE` (repeatable)
+- `--before <REF>` / `--after <REF>` show entries older or newer than `<REF>`
+- `-n, --number <N>` limit number of entries shown
+- `-r, --reverse` show oldest first
+- `--headers` print a column header row
+- `-w, --width <N>` limit line width; `0` uses terminal width (default `0`)
+- `--color <BOOL>` enable or disable colored output (default `true`)
+- `--format <FMT>` print each entry using a format string (include `\n` for line breaks)
+- `--json` output a JSON array with `id`, `short_id`, `stack_ref`, `ts`, `date`, `size`, `size_human`, flattened attributes, and `preview`
 
 Format tokens:
 - `%i` short ID
@@ -241,111 +204,58 @@ Format tokens:
 - `%Al` attribute list
 - `%Ac` attribute count
 - `%%` literal `%`
-- `\n`, `\r`, `\t`, and `\\` escapes
-
-## Structured Output
-
-JSON output mirrors the rich listing view:
-
-```bash
-stash ls --json
-stash ls --json -n 1
-stash ls --json -a kind
-stash ls -a ++kind
-stash ls -a ++kind=sample
-```
-
-Each JSON entry includes:
-- `id`
-- `short_id`
-- `stack_ref`
-- `ts`
-- `date`
-- `size`
-- `size_human`
-- flattened attributes
-- `preview`
+- `\n`, `\r`, `\t`, `\\` escapes
 
 ## Path
 
-Use `stash path` to print data or attribute file paths:
+Print data, attribute, or store directory paths:
 
 ```bash
 stash path @1
 stash path -a @1
 stash path -d @1
-stash ls | stash path
+stash path
 ```
 
 Notes:
-- default with a ref: data file path
-- `-a/--attr` with a ref: attribute file path
-- `-d/--dir` with a ref: containing directory
-- with no ref:
-  - default: `STASH_DIR/data`
-  - `-a`: `STASH_DIR/attr`
-  - `-d`: `STASH_DIR`
+- with a ref: prints the data file path (default), attribute file path (`-a`), or containing directory (`-d`)
+- without a ref: prints `$STASH_DIR/data` (default), `$STASH_DIR/attr` (`-a`), or `$STASH_DIR` (`-d`)
 
 ## Remove
 
-Remove one entry directly:
+Remove entries by ref, range, or attribute filter:
 
 ```bash
 stash rm @1
-stash rm yjvyz3sf
-stash rm @1 @3 yjvyz3sf
-```
-
-Remove older entries:
-
-```bash
+stash rm yjvyz3sf @3
 stash rm --before @10
-stash rm --after @10
-```
-
-Remove entries by attribute match:
-
-```bash
-stash rm -a source
-stash rm -a source=usgs
+stash rm --after @5 -f
 stash rm -a source=usgs -a stage=raw
 ```
 
+Options:
+- `[REF]...` removes the specified entries
+- `--before <REF>` removes entries older than `<REF>` (keeps `<REF>`)
+- `--after <REF>` removes entries newer than `<REF>` (keeps `<REF>`)
+- `-a, --attr <FILTER>` removes entries matching `name` or `name=value` (repeatable, AND semantics)
+- `-f, --force` skips confirmation prompts
+
 Notes:
-- `-a name` matches entries where the attribute is set
-- `-a name=value` matches entries where the attribute equals that value
-- `--before <ref>` removes entries older than the referenced entry
-- `--after <ref>` removes entries newer than the referenced entry
-- multiple `-a/--attr` filters use AND semantics
-- `stash rm -a ...` shows the matching entries and asks for confirmation unless `-f` is used
-- outside an interactive terminal (e.g. in a script), `stash` cannot prompt and will refuse with an error unless `-f` is given
+- `--before`, `--after`, and `-a` prompt for confirmation unless `-f` is set
+- outside an interactive terminal, `stash rm` refuses to prompt and exits with an error unless `-f` is given
 
-## Storage
+## Environment and Storage
 
-Each entry stores raw data in `~/.stash/data/<ulid>` and attributes in
-`~/.stash/attr/<ulid>`.
+Environment variables:
+- `STASH_DIR` — store root directory (default: `~/.stash`)
+- `STASH_POCKET` — default pocket filter applied to commands (equivalent to `--pocket $STASH_POCKET`)
 
-Current fields include:
-- `id`
-- `ts`
-- `size`
-- `preview`
-- user-defined attributes such as `filename`, `source`, or `label`
-
-Attribute files contain flat `key=value` lines. Reserved keys are read-only;
-other keys come from `-a/--attr key=value`, `filename` when the entry was
-created from a file path, and other user-managed attributes.
-
-Entries live under:
+Store layout:
 
 ```text
 ~/.stash/
-  data/<ulid>
-  attr/<ulid>
-  cache/
-  tmp/
+  data/<ulid>   # raw entry bytes, stored verbatim
+  attr/<ulid>   # flat key=value metadata lines
+  cache/        # internal listing cache
+  tmp/          # temporary write files
 ```
-
-When `STASH_DIR` is set, that directory becomes the stash root instead.
-
-Data is stored exactly as received.

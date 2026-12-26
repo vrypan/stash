@@ -171,10 +171,10 @@ you are interested in, and use them in place of `@1`, `@3`.
 # example
 stash ls -l -a +source -a +stage
 
-g5xa4znm  412.0K  Tue Apr  1 13:35:40 2026 +0300  01kn4z3q4vv5crxjdkg5xa4znm  usgs-earthquakes  reduced
-4p0rgpda    1.3M  Tue Apr  1 13:35:00 2026 +0300  01kn4z358zf1fme79d4p0rgpda  usgs-earthquakes  raw
-w6sz0cbw  411.3K  Tue Apr  1 13:12:10 2026 +0300  01kn4y4m147f06r4few6sz0cbw  usgs-earthquakes  reduced
-6ya0x77f    1.3M  Tue Apr  1 13:11:21 2026 +0300  01kn4y3xjtj40kksg16ya0x77f  usgs-earthquakes  raw
+g5xa4znm  412.0K  Apr  1 13:35  *  usgs-earthquakes  reduced  {"generated":1775039740000,"count":...
+4p0rgpda    1.3M  Apr  1 13:35  *  usgs-earthquakes  raw      {"type":"FeatureCollection","meta...
+w6sz0cbw  411.3K  Apr  1 13:12  *  usgs-earthquakes  reduced  {"generated":1775038330000,"count":...
+6ya0x77f    1.3M  Apr  1 13:11  *  usgs-earthquakes  raw      {"type":"FeatureCollection","meta...
 ```
 
 Now compare the two reduced snapshots and show only earthquakes that are new in
@@ -203,3 +203,63 @@ the latest fetch:
 
 This works because the reduced snapshots keep the USGS event `url`, which is a
 stable identifier for each earthquake record.
+
+## Compare test and benchmark runs
+
+When a test or benchmark run is expensive, stash its output with a few stable
+attributes (`kind`, `phase`, `commit`) so you can inspect or compare runs later
+without inventing temporary filenames:
+
+```bash
+# Capture a baseline before making changes
+zig build test 2>&1 | stash -a kind=test-output -a phase=before
+# ... make changes ...
+zig build test 2>&1 | stash -a kind=test-output -a phase=after
+
+diff -u <(stash cat @2) <(stash cat @1)
+```
+
+For benchmarks, tagging each run with the current Git commit makes it easy to
+recover a baseline even when you didn't plan a comparison ahead of time:
+
+```bash
+make bench | stash tee -a kind=bench -a commit="$(git rev-parse HEAD)"
+```
+
+Find related runs later using attribute filters:
+
+```bash
+stash attrs --count
+stash ls -a ++kind -a ++commit
+stash ls --attrs=list
+```
+
+## Recall entries by content with `stash grep`
+
+When you don't remember which entry holds something, search entry contents with
+`stash grep`. Attribute filters narrow the search before files are opened, so
+tagged entries stay fast to scan:
+
+```bash
+stash grep -i "connection timeout" -a kind=test-output
+stash grep -l "TODO" | while read id; do stash attr "$id"; done
+```
+
+`stash grep` does literal substring matching and exits non-zero when there are
+no matches, so it composes cleanly in shell scripts.
+
+## Supersede a labeled entry with `stash push --replace`
+
+When you keep a single "current" entry under a stable label and want to update
+it without accumulating stale copies, `stash push --replace` writes the new
+content and removes the old entry in one step, carrying its attributes forward:
+
+```bash
+# First write
+echo "prefers tabs" | stash -a name=prefs -a kind=note
+
+# Later update: inherits name=prefs and kind=note, removes old entry
+echo "prefers tabs; 4-wide" | stash push --replace @1
+```
+
+Any `-a` flag you pass on the replacement command overrides the inherited value.

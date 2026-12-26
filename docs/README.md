@@ -15,14 +15,17 @@ This directory contains the main `stash` documentation.
 
 - [examples.md](examples.md)
   Longer end-to-end examples.
-- [agents.md](agents.md)
-  Use `stash` as a reusable scratchpad in agent and automation workflows.
 - [stash-config-files.md](stash-config-files.md)
   Snapshot config files before editing them, compare them later, and restore them if needed.
 - [stash-vs-tee.md](stash-vs-tee.md)
   How `stash tee` compares to standard `tee`, including return-code behavior.
 
-## Shell Setup and other scripts
+## AI Agent Integration
+
+- [stash-context](../stash-context/README.md)
+  Agent-agnostic skill and hook for parking and recalling session context across AI coding agents.
+
+## Shell Setup and Scripts
 
 Check [scripts/](../scripts/) for instructions and examples on how to integrate
 `stash` with various command line workflows and tools.

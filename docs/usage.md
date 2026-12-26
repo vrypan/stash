@@ -119,8 +119,8 @@ ryacf7sz
 a3f11qka
 
 $ stash ls -l
-ryacf7sz  384.3K  Apr  1  *  PNG image data, 1024 x 768, 8-bit/color RGBA,...
-a3f11qka    493B  Apr  1  *  version: "3"
+ryacf7sz  384.3K  Apr  1 09:15  *  .PNG............IHDR...
+a3f11qka    493B  Apr  1 09:10  *  version: "3"
 ```
 
 In that model:
@@ -183,7 +183,7 @@ stash cat | wc -c
 ```
 
 A full step-by-step example using the USGS earthquake feed is in
-[`docs/examples.md`](/Users/vrypan/Devel/stash/docs/examples.md).
+[`examples.md`](examples.md).
 
 Or keep the pipeline flowing while saving the same bytes:
 
@@ -220,7 +220,7 @@ stash ls --attrs=list
 ```
 
 Here, `-a label` filters to matching entries, `-a +label` shows the `label` column,
-entries, `-a ++label` is shorthand for `-a label -a +label`, and
+`-a ++label` is shorthand for `-a label -a +label`, and
 `-a ++label=before` is shorthand for `-a label=before -a +label`.
 
 ### As a rolling scratch stack during shell work
@@ -264,3 +264,15 @@ done
 stash ls -a +q
 stash cat <id> | jq .
 ```
+
+## When to use a real file instead
+
+Prefer a normal file when:
+- another program requires a filename
+- you need to edit the result in place
+- the output is part of a file-based interface or handoff
+
+Prefer `stash` when:
+- the output is mainly for inspection, comparison, or reuse
+- stack refs like `@1` and `@2` are more useful than file paths
+- the result benefits from lightweight attributes
