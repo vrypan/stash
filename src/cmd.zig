@@ -55,6 +55,8 @@ const ref_filter_flags = [_]cli.FlagSpec{
 
 const cat_flags = [_]cli.FlagSpec{
     .{ .name = "attr", .short = 'a', .value = .string, .value_name = "FILTER", .description = "Attribute filter: name or name=value", .repeatable = true, .attached_short_value = true },
+    .{ .name = "headers", .short = 'H', .description = "Print a delimiter header before each entry" },
+    .{ .name = "json", .description = "Output entries as JSON with metadata and data" },
     .{ .name = "line-numbers", .short = 'N', .description = "Prefix each printed line with its 1-based line number" },
     .{ .name = "lines", .value = .string, .value_name = "START:END", .description = "Print only lines in 1-based inclusive range START:END" },
     .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
@@ -525,6 +527,8 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var refs: std.ArrayList([]const u8) = .empty;
     var filters: std.ArrayList(AttrFilter) = .empty;
     var reverse = false;
+    var headers = false;
+    var json = false;
     var line_range: ?LineRange = null;
     var line_numbers = false;
 
@@ -532,6 +536,10 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     for (parsed.flags.items) |flag| {
         if (std.mem.eql(u8, flag.name, "attr")) {
             try appendFilter(allocator, &filters, flag.value.?);
+        } else if (std.mem.eql(u8, flag.name, "headers")) {
+            headers = true;
+        } else if (std.mem.eql(u8, flag.name, "json")) {
+            json = true;
         } else if (std.mem.eql(u8, flag.name, "pocket")) {
             try filters.append(allocator, .{ .key = types.pocket_attr, .value = flag.value.? });
         } else if (std.mem.eql(u8, flag.name, "reverse")) {
@@ -542,12 +550,87 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             line_numbers = true;
         }
     }
+    if (headers and json) return error.InvalidArgument;
     for (parsed.positionals.items) |ref| try refs.append(allocator, ref);
 
     const s = try store.Store.open(allocator, .{});
     const list_opts = store.ListOptions{ .pocket = store.activePocket(allocator) };
     const use_lines = line_range != null or line_numbers;
     const range = line_range orelse LineRange{};
+
+    if (headers or json) {
+        var selected: std.ArrayList(Meta) = .empty;
+        if (filters.items.len > 0) {
+            if (refs.items.len > 0) return error.InvalidArgument;
+            const items = try s.list(allocator, list_opts);
+            var i: usize = 0;
+            while (i < items.items.len) : (i += 1) {
+                const idx = if (reverse) i else items.items.len - 1 - i;
+                if (matchesFilters(&items.items[idx], filters.items)) {
+                    try selected.append(allocator, items.items[idx]);
+                }
+            }
+        } else if (refs.items.len == 0) {
+            try selected.append(allocator, try s.resolveMeta(allocator, "", list_opts));
+        } else {
+            var i: usize = 0;
+            while (i < refs.items.len) : (i += 1) {
+                const idx = if (reverse) refs.items.len - 1 - i else i;
+                try selected.append(allocator, try s.resolveMeta(allocator, refs.items[idx], list_opts));
+            }
+        }
+
+        var out_buf: [16384]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
+        const out = &stdout.interface;
+
+        if (json) {
+            try out.writeByte('[');
+            for (selected.items, 0..) |*meta, idx| {
+                if (idx > 0) try out.writeByte(',');
+                try out.writeAll("\n  {\"id\": ");
+                try display.printJsonString(out, meta.id);
+                try out.writeAll(", \"short_id\": ");
+                try display.printJsonString(out, meta.shortId());
+                try out.writeAll(", \"ts\": ");
+                try display.printJsonString(out, meta.ts);
+                try out.print(", \"size\": {d}", .{meta.size});
+                if (meta.attrs.items.len > 0) {
+                    try out.writeAll(", \"attrs\": {");
+                    for (meta.attrs.items, 0..) |attr, aidx| {
+                        if (aidx > 0) try out.writeAll(", ");
+                        try display.printJsonString(out, attr.key);
+                        try out.writeAll(": ");
+                        try display.printJsonString(out, attr.value);
+                    }
+                    try out.writeByte('}');
+                }
+                var data_aw = std.Io.Writer.Allocating.init(allocator);
+                if (use_lines) {
+                    try s.catIdLines(allocator, meta.id, range.start, range.end, line_numbers, &data_aw.writer);
+                } else {
+                    try s.catId(allocator, meta.id, &data_aw.writer);
+                }
+                try out.writeAll(", \"data\": ");
+                try display.printJsonString(out, data_aw.written());
+                try out.writeByte('}');
+            }
+            if (selected.items.len > 0) try out.writeByte('\n');
+            try out.writeAll("]\n");
+        } else {
+            for (selected.items, 0..) |*meta, idx| {
+                if (idx > 0) try out.writeByte('\n');
+                try out.print("==> {s} <==\n", .{meta.shortId()});
+                if (use_lines) {
+                    try s.catIdLines(allocator, meta.id, range.start, range.end, line_numbers, out);
+                } else {
+                    try s.catId(allocator, meta.id, out);
+                }
+            }
+        }
+        try stdout.flush();
+        return 0;
+    }
 
     if (use_lines) {
         var out_buf: [16384]u8 = undefined;
