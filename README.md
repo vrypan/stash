@@ -136,6 +136,14 @@ are outside the timer.
 - Measure attribute lookup and the first long listing after an attribute
   update invalidates the list cache. The update itself is untimed.
 - Read a 10 MiB entry and push a short message into a fresh store.
+- Search for zero matches, one match, and one match per entry. Repeat the
+  frequent search with JSON output and with ASCII case folding. A separate
+  search scans a 10 MiB text entry with a single match on the last line.
+
+The suite checks match counts before timing. On macOS and Linux, each grep
+case also runs 15 times by default in a separate pass to measure peak resident
+memory per process. The table shows the median peak in MiB. JSON includes
+all timing and memory samples. The saved reference is [benchmarks/baseline.json](benchmarks/baseline.json).
 
 For a quick check or to save raw samples for comparison, run:
 

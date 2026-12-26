@@ -584,62 +584,48 @@ const GrepContext = struct {
     pattern: []const u8,
     ignore_case: bool,
     ids_only: bool,
-    json: bool,
     id_mode: IdMode,
     meta: *const Meta,
-    out: runtime.FileWriter,
-    json_first: *bool,
+    json: ?*GrepJson,
     matched: bool = false,
 };
 
-fn grepJsonSep(out: runtime.FileWriter, first: *bool) !void {
-    if (first.*) {
-        try out.writeAll("\n  ");
-        first.* = false;
-    } else {
-        try out.writeAll(",\n  ");
+const GrepJson = struct {
+    out: *std.Io.Writer,
+    first: bool = true,
+
+    fn beginMatch(self: *GrepJson, meta: *const Meta) !void {
+        if (!self.first) try self.out.writeByte(',');
+        self.first = false;
+        try self.out.writeAll("\n  {\"id\": ");
+        try display.printJsonString(self.out, meta.id);
+        try self.out.writeAll(", \"short_id\": ");
+        try display.printJsonString(self.out, meta.shortId());
     }
-}
+};
 
 fn grepEmitId(ctx: *GrepContext) !void {
-    if (ctx.json) {
-        try grepJsonSep(ctx.out, ctx.json_first);
-        try ctx.out.writeAll("{");
-        try display.printJsonString(ctx.out, "id");
-        try ctx.out.writeAll(": ");
-        try display.printJsonString(ctx.out, ctx.meta.id);
-        try ctx.out.writeAll(", ");
-        try display.printJsonString(ctx.out, "short_id");
-        try ctx.out.writeAll(": ");
-        try display.printJsonString(ctx.out, ctx.meta.shortId());
-        try ctx.out.writeAll("}");
+    if (ctx.json) |json| {
+        try json.beginMatch(ctx.meta);
+        try json.out.writeByte('}');
     } else {
         const id_str = if (ctx.id_mode == .full) ctx.meta.id else ctx.meta.shortId();
-        try ctx.out.print("{s}\n", .{id_str});
+        try runtime.stdoutWriter().print("{s}\n", .{id_str});
     }
 }
 
 fn grepEmitLine(ctx: *GrepContext, line_no: usize, line: []const u8) !void {
-    if (ctx.json) {
-        try grepJsonSep(ctx.out, ctx.json_first);
-        try ctx.out.writeAll("{");
-        try display.printJsonString(ctx.out, "id");
-        try ctx.out.writeAll(": ");
-        try display.printJsonString(ctx.out, ctx.meta.id);
-        try ctx.out.writeAll(", ");
-        try display.printJsonString(ctx.out, "short_id");
-        try ctx.out.writeAll(": ");
-        try display.printJsonString(ctx.out, ctx.meta.shortId());
-        try ctx.out.print(", \"line_no\": {d}, ", .{line_no});
-        try display.printJsonString(ctx.out, "line");
-        try ctx.out.writeAll(": ");
-        try display.printJsonString(ctx.out, line);
-        try ctx.out.writeAll("}");
+    if (ctx.json) |json| {
+        try json.beginMatch(ctx.meta);
+        try json.out.print(", \"line_no\": {d}, \"line\": ", .{line_no});
+        try display.printJsonString(json.out, line);
+        try json.out.writeByte('}');
     } else {
+        const out = runtime.stdoutWriter();
         const id_str = if (ctx.id_mode == .full) ctx.meta.id else ctx.meta.shortId();
-        try ctx.out.print("{s}:{d}:", .{ id_str, line_no });
-        try ctx.out.writeAll(line);
-        try ctx.out.writeByte('\n');
+        try out.print("{s}:{d}:", .{ id_str, line_no });
+        try out.writeAll(line);
+        try out.writeByte('\n');
     }
 }
 
@@ -689,12 +675,13 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
 
     const items = try store.visibleList(allocator);
     const s = try store.Store.open(allocator, .{});
-    const out = runtime.stdoutWriter();
+    var buffer: [16384]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &buffer);
+    var output = GrepJson{ .out = &stdout.interface };
 
     var any_match = false;
     var matched_entries: usize = 0;
-    var json_first = true;
-    if (json) try out.writeAll("[");
+    if (json) try output.out.writeByte('[');
 
     for (items.items) |*meta| {
         if (number > 0 and matched_entries >= number) break;
@@ -705,13 +692,16 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
             .pattern = pattern,
             .ignore_case = ignore_case,
             .ids_only = ids_only,
-            .json = json,
+            .json = if (json) &output else null,
             .id_mode = id_mode,
             .meta = meta,
-            .out = out,
-            .json_first = &json_first,
         };
-        s.scanDataLines(allocator, meta.id, &ctx, grepScanLine) catch continue;
+        s.scanDataLines(allocator, meta.id, &ctx, grepScanLine) catch |err| {
+            // Skip unreadable entries, but never silently drop a failed JSON write.
+            if (stdout.err) |write_err| return write_err;
+            if (err == error.OutOfMemory) return err;
+            continue;
+        };
         if (ctx.matched) {
             any_match = true;
             matched_entries += 1;
@@ -719,8 +709,9 @@ fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     }
 
     if (json) {
-        if (!json_first) try out.writeAll("\n");
-        try out.writeAll("]\n");
+        if (!output.first) try output.out.writeAll("\n");
+        try output.out.writeAll("]\n");
+        try stdout.flush();
     }
     return if (any_match) 0 else 1;
 }
@@ -930,13 +921,17 @@ fn cmdLsFromOptions(allocator: Allocator, opts: *const LsCliOptions) !void {
 
     if (opts.json and opts.format != null) return error.InvalidArgument;
 
+    var buffer: [16384]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &buffer);
+    const out = &stdout.interface;
     if (opts.format) |format| {
-        try display.printLsFormat(allocator, runtime.stdoutWriter(), items.items, format, opts.width);
+        try display.printLsFormat(allocator, out, items.items, format, opts.width);
     } else if (opts.json) {
-        try display.printLsJson(allocator, runtime.stdoutWriter(), items.items, date_mode orelse .ls);
+        try display.printLsJson(allocator, out, items.items, date_mode orelse .ls);
     } else {
-        try display.printLsTable(allocator, runtime.stdoutWriter(), items.items, id_mode, date_mode, show_size, show_bytes, attrs_mode, opts.name, show_preview, opts.headers, opts.width, opts.color, &selection);
+        try display.printLsTable(allocator, out, items.items, id_mode, date_mode, show_size, show_bytes, attrs_mode, opts.name, show_preview, opts.headers, opts.width, opts.color, &selection);
     }
+    try stdout.flush();
 }
 
 fn cmdRm(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
@@ -1073,4 +1068,35 @@ test "looksBinary detects NUL bytes" {
     try testing.expect(looksBinary("ab\x00cd"));
     try testing.expect(!looksBinary("plain text\n"));
     try testing.expect(!looksBinary(""));
+}
+
+test "grep JSON separates matches and escapes lines and IDs" {
+    var buffer: [512]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    var json = GrepJson{ .out = &writer };
+    var meta = Meta.init();
+    var id = "0123456789".*;
+    meta.id = &id;
+    var ctx = GrepContext{
+        .pattern = "hit",
+        .ignore_case = false,
+        .ids_only = false,
+        .id_mode = .short,
+        .meta = &meta,
+        .json = &json,
+    };
+    try testing.expect(try grepScanLine(&ctx, 1, "miss"));
+    try testing.expect(try grepScanLine(&ctx, 2, "hit\t\"x\""));
+    try testing.expect(try grepScanLine(&ctx, 3, "hit"));
+    try testing.expectEqualStrings(
+        "\n  {\"id\": \"0123456789\", \"short_id\": \"23456789\", \"line_no\": 2, \"line\": \"hit\\t\\\"x\\\"\"}," ++
+            "\n  {\"id\": \"0123456789\", \"short_id\": \"23456789\", \"line_no\": 3, \"line\": \"hit\"}",
+        writer.buffered(),
+    );
+    writer.end = 0;
+    json.first = true;
+    ctx.ids_only = true;
+    ctx.matched = false;
+    try testing.expect(!try grepScanLine(&ctx, 2, "hit"));
+    try testing.expectEqualStrings("\n  {\"id\": \"0123456789\", \"short_id\": \"23456789\"}", writer.buffered());
 }

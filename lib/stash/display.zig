@@ -72,8 +72,9 @@ pub fn printLsTable(
     const simple_ids_only = !has_date and !show_size and !show_bytes and !show_name and !show_preview and
         !show_count and !show_flag and !show_all_meta and !has_display_tags;
     if (simple_ids_only and !headers) {
+        var line: std.ArrayList(u8) = .empty;
         for (items, 0..) |*meta, idx| {
-            var line: std.ArrayList(u8) = .empty;
+            line.clearRetainingCapacity();
             try appendColorized(allocator, &line, try displayIdAlloc(allocator, meta, idx, id_mode), "1;33", color);
             try writeLine(out, allocator, line.items, line_width);
         }
@@ -81,7 +82,7 @@ pub fn printLsTable(
     }
 
     const LsRow = struct {
-        id: []u8,
+        id: []const u8,
         size: []u8,
         bytes: []u8,
         date: []u8,
@@ -93,7 +94,7 @@ pub fn printLsTable(
         preview: []u8,
     };
 
-    var rows: std.ArrayList(LsRow) = .empty;
+    const rows = try allocator.alloc(LsRow, items.len);
 
     var max_id: usize = 0;
     var max_size: usize = 0;
@@ -163,12 +164,7 @@ pub fn printLsTable(
             max_inline_meta = @max(max_inline_meta, visibleLen(inline_meta));
         }
 
-        const preview_val = if (show_preview and meta.preview.len > 0)
-            try allocator.dupe(u8, meta.preview)
-        else
-            try allocator.dupe(u8, "");
-
-        try rows.append(allocator, .{
+        rows[idx] = .{
             .id = id,
             .size = size_val,
             .bytes = bytes_val,
@@ -178,8 +174,8 @@ pub fn printLsTable(
             .attr_flag = attr_flag_val,
             .meta_vals = meta_vals,
             .meta_inline = inline_meta,
-            .preview = preview_val,
-        });
+            .preview = meta.preview,
+        };
     }
 
     const header_id = "id";
@@ -246,7 +242,7 @@ pub fn printLsTable(
         line.clearRetainingCapacity();
     }
 
-    for (rows.items) |*row| {
+    for (rows) |*row| {
         try appendStyledRight(allocator, &line, row.id, max_id, "1;33", color);
         if (row.size.len > 0) {
             try line.appendSlice(allocator, "  ");
@@ -284,7 +280,7 @@ pub fn printLsTable(
             try line.appendSlice(allocator, "  ");
             try appendStyledRight(allocator, &line, row.meta_inline, max_inline_meta, "36", color);
         }
-        if (row.preview.len > 0) {
+        if (show_preview and row.preview.len > 0) {
             try line.appendSlice(allocator, "  ");
             try line.appendSlice(allocator, row.preview);
         }
@@ -299,14 +295,14 @@ pub fn printLsJson(allocator: Allocator, out: anytype, items: []const Meta, date
         if (idx > 0) try out.writeAll(",\n");
         try out.writeAll("  {\n");
         var first = true;
-        try jsonFieldIndented(out, &first, "id", meta.id, 4);
-        try jsonFieldIndented(out, &first, "short_id", meta.shortId(), 4);
-        try jsonFieldIndented(out, &first, "stack_ref", try std.fmt.allocPrint(allocator, "{}", .{idx + 1}), 4);
-        try jsonFieldIndented(out, &first, "ts", meta.ts, 4);
-        try jsonFieldIndented(out, &first, "date", try formatDate(allocator, meta.ts, date_mode), 4);
+        try jsonFieldIndented(out, &first, "id", meta.id);
+        try jsonFieldIndented(out, &first, "short_id", meta.shortId());
+        try out.print(",\n    \"stack_ref\": \"{}\"", .{idx + 1});
+        try jsonFieldIndented(out, &first, "ts", meta.ts);
+        try jsonFieldIndented(out, &first, "date", try formatDate(allocator, meta.ts, date_mode));
         try out.print(",\n    \"size\": {}", .{meta.size});
-        try jsonFieldIndented(out, &first, "size_human", try humanSize(allocator, meta.size), 4);
-        for (meta.attrs.items) |attr| try jsonFieldIndented(out, &first, attr.key, attr.value, 4);
+        try jsonFieldIndented(out, &first, "size_human", try humanSize(allocator, meta.size));
+        for (meta.attrs.items) |attr| try jsonFieldIndented(out, &first, attr.key, attr.value);
         if (meta.preview.len > 0) {
             try out.writeAll(",\n    \"preview\": [");
             try printJsonString(out, meta.preview);
@@ -319,8 +315,9 @@ pub fn printLsJson(allocator: Allocator, out: anytype, items: []const Meta, date
 
 pub fn printLsFormat(allocator: Allocator, out: anytype, items: []const Meta, format: []const u8, width: usize) !void {
     const line_width = resolveLineWidth(width);
+    var line: std.ArrayList(u8) = .empty;
     for (items, 0..) |*meta, idx| {
-        var line: std.ArrayList(u8) = .empty;
+        line.clearRetainingCapacity();
         var i: usize = 0;
         while (i < format.len) : (i += 1) {
             const ch = format[i];
@@ -424,22 +421,22 @@ fn appendFmt(allocator: Allocator, line: *std.ArrayList(u8), comptime fmt: []con
     try line.appendSlice(allocator, try std.fmt.allocPrint(allocator, fmt, args));
 }
 
-fn jsonFieldIndented(writer: anytype, first: *bool, key: []const u8, value: []const u8, indent: usize) !void {
+fn jsonFieldIndented(writer: anytype, first: *bool, key: []const u8, value: []const u8) !void {
     if (first.*) {
         first.* = false;
     } else {
         try writer.writeAll(",\n");
     }
-    try writer.writeByteNTimes(' ', indent);
+    try writer.writeAll("    ");
     try printJsonString(writer, key);
     try writer.writeAll(": ");
     try printJsonString(writer, value);
 }
 
-fn displayIdAlloc(allocator: Allocator, meta: *const Meta, idx: usize, mode: IdMode) ![]u8 {
+fn displayIdAlloc(allocator: Allocator, meta: *const Meta, idx: usize, mode: IdMode) ![]const u8 {
     return switch (mode) {
-        .full => allocator.dupe(u8, meta.id),
-        .short => allocator.dupe(u8, meta.shortId()),
+        .full => meta.id,
+        .short => meta.shortId(),
         .pos => std.fmt.allocPrint(allocator, "{}", .{idx + 1}),
     };
 }
@@ -547,9 +544,9 @@ fn writeRawLine(writer: anytype, allocator: Allocator, line: []const u8, width: 
     }
 }
 
-fn trimAnsiToWidth(allocator: Allocator, value: []const u8, width: usize) ![]u8 {
-    if (width == 0) return allocator.dupe(u8, "");
-    var out: std.ArrayList(u8) = .empty;
+fn trimAnsiToWidth(allocator: Allocator, value: []const u8, width: usize) ![]const u8 {
+    if (width == 0) return "";
+    if (value.len <= width) return value;
     var visible: usize = 0;
     var i: usize = 0;
     var saw_ansi = false;
@@ -558,7 +555,6 @@ fn trimAnsiToWidth(allocator: Allocator, value: []const u8, width: usize) ![]u8 
             var end = i + 2;
             while (end < value.len and !(value[end] >= 0x40 and value[end] <= 0x7e)) end += 1;
             if (end < value.len) end += 1;
-            try out.appendSlice(allocator, value[i..end]);
             saw_ansi = true;
             i = end;
             continue;
@@ -566,12 +562,11 @@ fn trimAnsiToWidth(allocator: Allocator, value: []const u8, width: usize) ![]u8 
         if (visible >= width) break;
         const len = std.unicode.utf8ByteSequenceLength(value[i]) catch 1;
         const end = @min(i + len, value.len);
-        try out.appendSlice(allocator, value[i..end]);
         visible += 1;
         i = end;
     }
-    if (visible >= width and saw_ansi) try out.appendSlice(allocator, "\x1b[0m");
-    return out.toOwnedSlice(allocator);
+    if (visible >= width and saw_ansi) return std.mem.concat(allocator, u8, &.{ value[0..i], "\x1b[0m" });
+    return value[0..i];
 }
 
 pub fn writableAttrKey(key: []const u8) bool {
@@ -676,4 +671,27 @@ pub fn printJsonString(writer: anytype, value: []const u8) !void {
         else => try writer.writeByte(b),
     };
     try writer.writeByte('"');
+}
+
+test "listing width respects UTF-8 boundaries and resets truncated colors" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    try std.testing.expectEqualStrings("aβ", try trimAnsiToWidth(alloc, "aβc", 2));
+    try std.testing.expectEqualStrings("\x1b[31maβ\x1b[0m", try trimAnsiToWidth(alloc, "\x1b[31maβc", 2));
+    try std.testing.expectEqualStrings("", try trimAnsiToWidth(alloc, "abc", 0));
+}
+
+test "JSON listing preserves escaping and one-based string references" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var meta = Meta.init();
+    meta.preview = try arena.allocator().dupe(u8, "one\n\"two\"");
+    var buffer: [1024]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try printLsJson(arena.allocator(), &writer, &.{ meta, meta }, .iso);
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), writer.buffered(), .{});
+    const rows = parsed.array.items;
+    try std.testing.expectEqualStrings("2", rows[1].object.get("stack_ref").?.string);
+    try std.testing.expectEqualStrings(meta.preview, rows[0].object.get("preview").?.array.items[0].string);
 }

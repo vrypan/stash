@@ -363,18 +363,21 @@ pub fn visibleList(allocator: Allocator) !std.ArrayList(Meta) {
 }
 
 fn listWithPaths(allocator: Allocator, p: *const Paths, pocket: ?[]const u8) !std.ArrayList(Meta) {
-    const items = readListCache(allocator, p) catch blk: {
+    var items = readListCache(allocator, p) catch blk: {
         const rebuilt = try listAll(allocator, p);
         writeListCache(allocator, p, rebuilt.items) catch {};
         break :blk rebuilt;
     };
     if (pocket == null) return items;
 
-    var out: std.ArrayList(Meta) = .empty;
+    var kept: usize = 0;
     for (items.items) |*meta| {
-        if (visible(meta, pocket)) try out.append(allocator, meta.*);
+        if (!visible(meta, pocket)) continue;
+        items.items[kept] = meta.*;
+        kept += 1;
     }
-    return out;
+    items.items.len = kept;
+    return items;
 }
 
 fn listAll(allocator: Allocator, p: *const Paths) !std.ArrayList(Meta) {
@@ -407,7 +410,9 @@ fn readListCache(allocator: Allocator, p: *const Paths) !std.ArrayList(Meta) {
     try reader.expect(list_cache_magic);
     var out: std.ArrayList(Meta) = .empty;
     const count = try reader.readU32();
-    try out.ensureTotalCapacity(allocator, count);
+    // Even empty fields need three lengths, a size and an attribute count.
+    if (count > (data.len - reader.pos) / 24) return error.InvalidCache;
+    try out.ensureTotalCapacityPrecise(allocator, count);
     var i: u32 = 0;
     while (i < count) : (i += 1) {
         var meta = Meta.init();
@@ -416,7 +421,8 @@ fn readListCache(allocator: Allocator, p: *const Paths) !std.ArrayList(Meta) {
         meta.size = try reader.readI64();
         meta.preview = try reader.readBytes();
         const attr_count = try reader.readU32();
-        try meta.attrs.ensureTotalCapacity(allocator, attr_count);
+        if (attr_count > (data.len - reader.pos) / 8) return error.InvalidCache;
+        try meta.attrs.ensureTotalCapacityPrecise(allocator, attr_count);
         var attr_i: u32 = 0;
         while (attr_i < attr_count) : (attr_i += 1) {
             try meta.attrs.append(allocator, .{
@@ -456,7 +462,9 @@ fn writeListCache(allocator: Allocator, p: *const Paths, items: []const Meta) !v
         if (file_open) file.close(runtime.process_io);
         runtime.cwd().deleteFile(runtime.process_io, tmp_path) catch {};
     }
-    const writer = runtime.FileWriter{ .file = file };
+    var buffer: [16384]u8 = undefined;
+    var output = file.writerStreaming(runtime.process_io, &buffer);
+    const writer = &output.interface;
     try writer.writeAll(list_cache_magic);
     try writeCacheU32(writer, @intCast(items.len));
     for (items) |*meta| {
@@ -470,6 +478,7 @@ fn writeListCache(allocator: Allocator, p: *const Paths, items: []const Meta) !v
             try writeCacheBytes(writer, attr.value);
         }
     }
+    try output.flush();
     file.close(runtime.process_io);
     file_open = false;
     try runtime.cwd().rename(tmp_path, runtime.cwd(), cache_path, runtime.process_io);
@@ -591,8 +600,10 @@ pub fn writeMeta(allocator: Allocator, id: []const u8, meta: *const Meta) !void 
 fn writeMetaFile(allocator: Allocator, path: []const u8, meta: *const Meta) !void {
     var file = try runtime.cwd().createFile(runtime.process_io, path, .{});
     defer file.close(runtime.process_io);
-    const writer = runtime.FileWriter{ .file = file };
-    try writeMetaLines(allocator, writer, meta);
+    var buffer: [4096]u8 = undefined;
+    var output = file.writerStreaming(runtime.process_io, &buffer);
+    try writeMetaLines(allocator, &output.interface, meta);
+    try output.flush();
 }
 
 fn writeMetaLines(allocator: Allocator, writer: anytype, meta: *const Meta) !void {
@@ -614,15 +625,16 @@ fn writeAttrLine(allocator: Allocator, writer: anytype, key: []const u8, value: 
     try writer.writeByte('\n');
 }
 
-fn parseAttrFile(allocator: Allocator, input: []const u8) !Meta {
+fn parseAttrFile(allocator: Allocator, input: []u8) !Meta {
     var meta = Meta.init();
     var lines = std.mem.splitScalar(u8, input, '\n');
     while (lines.next()) |raw_line| {
-        const line = std.mem.trim(u8, raw_line, " \t\r\n");
+        // The iterator borrows our mutable file buffer. Decoding only shortens a field.
+        const line = @constCast(std.mem.trim(u8, raw_line, " \t\r\n"));
         if (line.len == 0) continue;
         const pos = splitAttrLine(line) orelse return error.InvalidAttr;
-        const key = try unescapeAttr(allocator, line[0..pos]);
-        const value = try unescapeAttr(allocator, line[pos + 1 ..]);
+        const key = try unescapeAttr(line[0..pos]);
+        const value = try unescapeAttr(line[pos + 1 ..]);
         if (std.mem.eql(u8, key, "id")) meta.id = value else if (std.mem.eql(u8, key, "ts")) meta.ts = value else if (std.mem.eql(u8, key, "size")) meta.size = try std.fmt.parseInt(i64, value, 10) else if (std.mem.eql(u8, key, "preview")) meta.preview = value else try meta.setAttr(allocator, key, value);
     }
     return meta;
@@ -647,26 +659,28 @@ fn writeEscapedAttr(writer: anytype, value: []const u8) !void {
     };
 }
 
-fn unescapeAttr(allocator: Allocator, input: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
+fn unescapeAttr(input: []u8) ![]u8 {
+    var i = std.mem.indexOfScalar(u8, input, '\\') orelse return input;
+    var written = i;
     while (i < input.len) : (i += 1) {
         if (input[i] != '\\') {
-            try out.append(allocator, input[i]);
+            input[written] = input[i];
+            written += 1;
             continue;
         }
         i += 1;
         if (i >= input.len) return error.InvalidAttr;
-        try out.append(allocator, switch (input[i]) {
+        input[written] = switch (input[i]) {
             '\\' => '\\',
             'n' => '\n',
             'r' => '\r',
             't' => '\t',
             '=' => '=',
             else => return error.InvalidAttr,
-        });
+        };
+        written += 1;
     }
-    return out.toOwnedSlice(allocator);
+    return input[0..written];
 }
 
 fn newUlid(allocator: Allocator) ![]u8 {
@@ -784,8 +798,7 @@ test "writeEscapedAttr and unescapeAttr round-trip special characters" {
     }{ .list = &buf, .alloc = allocator };
     const original = "a=b\\c\nd\te";
     try writeEscapedAttr(writer, original);
-    const round_tripped = try unescapeAttr(allocator, buf.items);
-    defer allocator.free(round_tripped);
+    const round_tripped = try unescapeAttr(buf.items);
     try testing.expectEqualStrings(original, round_tripped);
 }
 
