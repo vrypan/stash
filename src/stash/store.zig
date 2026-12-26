@@ -195,11 +195,6 @@ pub const Store = struct {
         }
     }
 
-    pub fn openDataScanner(self: *const Store) !DataScanner {
-        const dir = try runtime.cwd().openDir(runtime.process_io, self.paths.data, .{});
-        return .{ .data_dir = dir };
-    }
-
     pub fn scanDataLines(
         self: *const Store,
         allocator: Allocator,
@@ -550,7 +545,7 @@ fn pathsFromOptions(allocator: Allocator, options: StoreOptions) !Paths {
     };
 }
 
-pub fn basePaths(allocator: Allocator) !Paths {
+fn basePaths(allocator: Allocator) !Paths {
     return pathsFromOptions(allocator, .{});
 }
 
@@ -568,16 +563,6 @@ fn invalidateCacheWithPaths(allocator: Allocator, p: *const Paths) void {
     if (std.fs.path.join(allocator, &.{ p.cache, list_delta_name })) |path| {
         runtime.cwd().deleteFile(runtime.process_io, path) catch {};
     } else |_| {}
-}
-
-pub fn dataPath(allocator: Allocator, id: []const u8) ![]u8 {
-    const p = try basePaths(allocator);
-    return std.fs.path.join(allocator, &.{ p.data, id });
-}
-
-pub fn attrPath(allocator: Allocator, id: []const u8) ![]u8 {
-    const p = try basePaths(allocator);
-    return std.fs.path.join(allocator, &.{ p.attr, id });
 }
 
 pub fn activePocket(allocator: Allocator) ?[]const u8 {
@@ -814,11 +799,6 @@ pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Att
         invalidateCacheWithPaths(allocator, &p);
     }
     return .{ .id = id, .interrupted = interrupted };
-}
-
-pub fn catId(allocator: Allocator, id: []const u8, writer: anytype) !void {
-    const s = try Store.open(allocator, .{});
-    try s.catId(allocator, id, writer);
 }
 
 pub fn removeId(allocator: Allocator, id: []const u8) !void {
@@ -1341,14 +1321,9 @@ pub fn resolveInItemsIndex(allocator: Allocator, items: []const Meta, input: []c
         if (items.len == 0) return error.StashEmpty;
         return 0;
     }
-    if (raw[0] == '@') {
-        const n = try std.fmt.parseInt(usize, raw[1..], 10);
-        if (n == 0) return error.InvalidRef;
-        if (n > items.len) return error.NotFound;
-        return n - 1;
-    }
-    if (allDigits(raw)) {
-        const n = try std.fmt.parseInt(usize, raw, 10);
+    if (raw[0] == '@' or allDigits(raw)) {
+        const digits = if (raw[0] == '@') raw[1..] else raw;
+        const n = try std.fmt.parseInt(usize, digits, 10);
         if (n == 0) return error.InvalidRef;
         if (n > items.len) return error.NotFound;
         return n - 1;
@@ -1404,16 +1379,6 @@ fn resolveMetaWithListOptions(allocator: Allocator, s: *const Store, input: []co
 
 fn resolveWithListOptions(allocator: Allocator, s: *const Store, input: []const u8, options: ListOptions) ![]u8 {
     return (try resolveMetaWithListOptions(allocator, s, input, options)).id;
-}
-
-pub fn getMeta(allocator: Allocator, id: []const u8) !Meta {
-    const s = try Store.open(allocator, .{});
-    return s.getMeta(allocator, id);
-}
-
-pub fn writeMeta(allocator: Allocator, id: []const u8, meta: *const Meta) !void {
-    const s = try Store.open(allocator, .{});
-    try s.writeMeta(allocator, id, meta);
 }
 
 fn writeMetaFile(allocator: Allocator, path: []const u8, meta: *const Meta) !void {

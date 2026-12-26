@@ -216,15 +216,6 @@ fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     return stash.format.indexOfIgnoreCaseAscii(haystack, needle) != null;
 }
 
-fn runCapture(allocator: Allocator, argv: []const []const u8) ![]u8 {
-    const result = try runProcess(allocator, argv);
-    switch (result.term) {
-        .exited => |code| if (code == 0) return result.stdout,
-        else => {},
-    }
-    return error.ExternalCommandFailed;
-}
-
 fn runCaptureReportError(allocator: Allocator, argv: []const []const u8) ![]u8 {
     const result = try runProcess(allocator, argv);
     switch (result.term) {

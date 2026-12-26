@@ -62,14 +62,18 @@ pub const Meta = struct {
     }
 
     pub fn shortId(self: *const Meta) []const u8 {
-        if (self.id.len <= short_id_len) return self.id;
-        return self.id[self.id.len - short_id_len ..];
+        return shortIdSlice(self.id);
     }
 };
 
+pub fn shortIdSlice(id: []const u8) []const u8 {
+    if (id.len <= short_id_len) return id;
+    return id[id.len - short_id_len ..];
+}
+
 pub const PrintTarget = enum { stdout, stderr, none };
 pub const IdMode = enum { short, full, pos };
-pub const DateMode = enum { iso, ago, ls };
+pub const DateMode = enum { iso, ls };
 pub const AttrsMode = enum { none, list, count, flag };
 
 pub const AttrFilter = struct {

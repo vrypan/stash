@@ -333,10 +333,10 @@ fn cmdPushFromParsed(allocator: Allocator, parsed: *const cli.Parsed, file_arg: 
     // its user attributes at the lowest precedence.
     var original_id: ?[]const u8 = null;
     if (replace_ref) |r| {
-        const id = try store.resolve(allocator, r);
-        const original = try store.getMeta(allocator, id);
+        const s = try store.Store.open(allocator, .{});
+        const original = try s.resolveMeta(allocator, r, .{ .pocket = store.activePocket(allocator) });
         try inheritAttrs(allocator, &attrs, &original);
-        original_id = id;
+        original_id = original.id;
     }
 
     // CLI attrs overwrite inherited ones (flag order preserved).
@@ -441,6 +441,37 @@ fn parsePositiveUsize(raw: []const u8) !usize {
     return v;
 }
 
+fn selectCatMetas(
+    allocator: Allocator,
+    s: *const store.Store,
+    list_opts: store.ListOptions,
+    refs_slice: []const []const u8,
+    filters: []const AttrFilter,
+    reverse: bool,
+) !std.ArrayList(Meta) {
+    var selected: std.ArrayList(Meta) = .empty;
+    if (filters.len > 0) {
+        if (refs_slice.len > 0) return error.InvalidArgument;
+        const items = try s.list(allocator, list_opts);
+        var i: usize = 0;
+        while (i < items.items.len) : (i += 1) {
+            const idx = if (reverse) i else items.items.len - 1 - i;
+            if (matchesFilters(&items.items[idx], filters)) {
+                try selected.append(allocator, items.items[idx]);
+            }
+        }
+    } else if (refs_slice.len == 0) {
+        try selected.append(allocator, try s.resolveMeta(allocator, "", list_opts));
+    } else {
+        var i: usize = 0;
+        while (i < refs_slice.len) : (i += 1) {
+            const idx = if (reverse) refs_slice.len - 1 - i else i;
+            try selected.append(allocator, try s.resolveMeta(allocator, refs_slice[idx], list_opts));
+        }
+    }
+    return selected;
+}
+
 fn cmdCat(allocator: Allocator, command: *const cli.Command) !u8 {
     var filters: std.ArrayList(AttrFilter) = .empty;
     var attr_it = command.getValues([]const u8, "attr");
@@ -461,130 +492,67 @@ fn cmdCat(allocator: Allocator, command: *const cli.Command) !u8 {
     const list_opts = store.ListOptions{ .pocket = store.activePocket(allocator) };
     const use_lines = line_range != null or line_numbers;
     const range = line_range orelse LineRange{};
+    const selected = try selectCatMetas(allocator, &s, list_opts, refs_slice, filters.items, reverse);
 
-    if (headers or json) {
-        var selected: std.ArrayList(Meta) = .empty;
-        if (filters.items.len > 0) {
-            if (refs_slice.len > 0) return error.InvalidArgument;
-            const items = try s.list(allocator, list_opts);
-            var i: usize = 0;
-            while (i < items.items.len) : (i += 1) {
-                const idx = if (reverse) i else items.items.len - 1 - i;
-                if (matchesFilters(&items.items[idx], filters.items)) {
-                    try selected.append(allocator, items.items[idx]);
-                }
-            }
-        } else if (refs_slice.len == 0) {
-            try selected.append(allocator, try s.resolveMeta(allocator, "", list_opts));
-        } else {
-            var i: usize = 0;
-            while (i < refs_slice.len) : (i += 1) {
-                const idx = if (reverse) refs_slice.len - 1 - i else i;
-                try selected.append(allocator, try s.resolveMeta(allocator, refs_slice[idx], list_opts));
-            }
-        }
+    if (!headers and !json and !use_lines) {
+        const stdout = runtime.stdoutWriter();
+        for (selected.items) |*meta| try s.catId(allocator, meta.id, stdout);
+        return 0;
+    }
 
-        var out_buf: [16384]u8 = undefined;
-        var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
-        const out = &stdout.interface;
+    var out_buf: [16384]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
+    const out = &stdout.interface;
 
-        if (json) {
-            try out.writeByte('[');
-            for (selected.items, 0..) |*meta, idx| {
-                if (idx > 0) try out.writeByte(',');
-                try out.writeAll("\n  {\"id\": ");
-                try display.printJsonString(out, meta.id);
-                try out.writeAll(", \"short_id\": ");
-                try display.printJsonString(out, meta.shortId());
-                try out.writeAll(", \"ts\": ");
-                try display.printJsonString(out, meta.ts);
-                try out.print(", \"size\": {d}", .{meta.size});
-                if (meta.attrs.items.len > 0) {
-                    try out.writeAll(", \"attrs\": {");
-                    for (meta.attrs.items, 0..) |attr, aidx| {
-                        if (aidx > 0) try out.writeAll(", ");
-                        try display.printJsonString(out, attr.key);
-                        try out.writeAll(": ");
-                        try display.printJsonString(out, attr.value);
-                    }
-                    try out.writeByte('}');
+    if (json) {
+        try out.writeByte('[');
+        for (selected.items, 0..) |*meta, idx| {
+            if (idx > 0) try out.writeByte(',');
+            try out.writeAll("\n  {\"id\": ");
+            try display.printJsonString(out, meta.id);
+            try out.writeAll(", \"short_id\": ");
+            try display.printJsonString(out, meta.shortId());
+            try out.writeAll(", \"ts\": ");
+            try display.printJsonString(out, meta.ts);
+            try out.print(", \"size\": {d}", .{meta.size});
+            if (meta.attrs.items.len > 0) {
+                try out.writeAll(", \"attrs\": {");
+                for (meta.attrs.items, 0..) |attr, aidx| {
+                    if (aidx > 0) try out.writeAll(", ");
+                    try display.printJsonString(out, attr.key);
+                    try out.writeAll(": ");
+                    try display.printJsonString(out, attr.value);
                 }
-                var data_aw = std.Io.Writer.Allocating.init(allocator);
-                if (use_lines) {
-                    try s.catIdLines(allocator, meta.id, range.start, range.end, line_numbers, &data_aw.writer);
-                } else {
-                    try s.catId(allocator, meta.id, &data_aw.writer);
-                }
-                try out.writeAll(", \"data\": ");
-                try display.printJsonString(out, data_aw.written());
                 try out.writeByte('}');
             }
-            if (selected.items.len > 0) try out.writeByte('\n');
-            try out.writeAll("]\n");
-        } else {
-            for (selected.items, 0..) |*meta, idx| {
-                if (idx > 0) try out.writeByte('\n');
-                try out.print("==> {s} <==\n", .{meta.shortId()});
-                if (use_lines) {
-                    try s.catIdLines(allocator, meta.id, range.start, range.end, line_numbers, out);
-                } else {
-                    try s.catId(allocator, meta.id, out);
-                }
+            var data_aw = std.Io.Writer.Allocating.init(allocator);
+            if (use_lines) {
+                try s.catIdLines(allocator, meta.id, range.start, range.end, line_numbers, &data_aw.writer);
+            } else {
+                try s.catId(allocator, meta.id, &data_aw.writer);
+            }
+            try out.writeAll(", \"data\": ");
+            try display.printJsonString(out, data_aw.written());
+            try out.writeByte('}');
+        }
+        if (selected.items.len > 0) try out.writeByte('\n');
+        try out.writeAll("]\n");
+    } else if (headers) {
+        for (selected.items, 0..) |*meta, idx| {
+            if (idx > 0) try out.writeByte('\n');
+            try out.print("==> {s} <==\n", .{meta.shortId()});
+            if (use_lines) {
+                try s.catIdLines(allocator, meta.id, range.start, range.end, line_numbers, out);
+            } else {
+                try s.catId(allocator, meta.id, out);
             }
         }
-        try stdout.flush();
-        return 0;
-    }
-
-    if (use_lines) {
-        var out_buf: [16384]u8 = undefined;
-        var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
-        const out = &stdout.interface;
-        if (filters.items.len > 0) {
-            if (refs_slice.len > 0) return error.InvalidArgument;
-            const items = try s.list(allocator, list_opts);
-            var i: usize = 0;
-            while (i < items.items.len) : (i += 1) {
-                const idx = if (reverse) i else items.items.len - 1 - i;
-                if (matchesFilters(&items.items[idx], filters.items)) {
-                    try s.catIdLines(allocator, items.items[idx].id, range.start, range.end, line_numbers, out);
-                }
-            }
-        } else if (refs_slice.len == 0) {
-            const id = try s.resolve(allocator, "", list_opts);
-            try s.catIdLines(allocator, id, range.start, range.end, line_numbers, out);
-        } else {
-            var i: usize = 0;
-            while (i < refs_slice.len) : (i += 1) {
-                const idx = if (reverse) refs_slice.len - 1 - i else i;
-                const id = try s.resolve(allocator, refs_slice[idx], list_opts);
-                try s.catIdLines(allocator, id, range.start, range.end, line_numbers, out);
-            }
-        }
-        try stdout.flush();
-        return 0;
-    }
-
-    const stdout = runtime.stdoutWriter();
-    if (filters.items.len > 0) {
-        if (refs_slice.len > 0) return error.InvalidArgument;
-        const items = try s.list(allocator, list_opts);
-        var i: usize = 0;
-        while (i < items.items.len) : (i += 1) {
-            const idx = if (reverse) i else items.items.len - 1 - i;
-            if (matchesFilters(&items.items[idx], filters.items)) try s.catId(allocator, items.items[idx].id, stdout);
-        }
-    } else if (refs_slice.len == 0) {
-        const id = try s.resolve(allocator, "", list_opts);
-        try s.catId(allocator, id, stdout);
     } else {
-        var i: usize = 0;
-        while (i < refs_slice.len) : (i += 1) {
-            const idx = if (reverse) refs_slice.len - 1 - i else i;
-            const id = try s.resolve(allocator, refs_slice[idx], list_opts);
-            try s.catId(allocator, id, stdout);
+        for (selected.items) |*meta| {
+            try s.catIdLines(allocator, meta.id, range.start, range.end, line_numbers, out);
         }
     }
+    try stdout.flush();
     return 0;
 }
 
@@ -605,11 +573,6 @@ fn matchesFilters(meta: *const Meta, filters: []const AttrFilter) bool {
         }
     }
     return true;
-}
-
-fn shortIdSlice(id: []const u8) []const u8 {
-    if (id.len <= types.short_id_len) return id;
-    return id[id.len - types.short_id_len ..];
 }
 
 const GrepContext = struct {
@@ -635,7 +598,7 @@ const GrepJson = struct {
         try self.out.writeAll("\n  {\"id\": ");
         try display.printJsonString(self.out, id);
         try self.out.writeAll(", \"short_id\": ");
-        try display.printJsonString(self.out, shortIdSlice(id));
+        try display.printJsonString(self.out, types.shortIdSlice(id));
     }
 };
 
@@ -644,7 +607,7 @@ fn grepEmitId(ctx: *GrepContext) !void {
         try json.beginMatch(ctx.id);
         try json.out.writeByte('}');
     } else {
-        const id_str = if (ctx.id_mode == .full) ctx.id else shortIdSlice(ctx.id);
+        const id_str = if (ctx.id_mode == .full) ctx.id else types.shortIdSlice(ctx.id);
         try ctx.out.print("{s}\n", .{id_str});
     }
 }
@@ -660,7 +623,7 @@ fn grepEmitLine(ctx: *GrepContext, line_no: usize, line: []const u8, is_match: b
         if (ctx.has_context and ctx.last_line_no > 0 and line_no > ctx.last_line_no + 1) {
             try ctx.out.writeAll("--\n");
         }
-        const id_str = if (ctx.id_mode == .full) ctx.id else shortIdSlice(ctx.id);
+        const id_str = if (ctx.id_mode == .full) ctx.id else types.shortIdSlice(ctx.id);
         const sep: u8 = if (is_match) ':' else '-';
         try ctx.out.print("{s}{c}{d}{c}", .{ id_str, sep, line_no, sep });
         try ctx.out.writeAll(line);

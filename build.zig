@@ -16,12 +16,18 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/stash/stash.zig"),
     });
 
+    const is_release_small = optimize == .small;
+    const strip = optimize != .debug;
+
     const exe = b.addExecutable(.{
         .name = "stash",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = strip,
+            .omit_frame_pointer = if (is_release_small) true else null,
+            .unwind_tables = if (is_release_small) .none else null,
         }),
     });
     exe.root_module.addOptions("build_options", build_options);
@@ -36,6 +42,10 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/completion_main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = strip,
+            .single_threaded = true,
+            .omit_frame_pointer = if (is_release_small) true else null,
+            .unwind_tables = if (is_release_small) .none else null,
         }),
     });
     completion_exe.root_module.addOptions("build_options", build_options);
@@ -50,6 +60,10 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/bookmark_main.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = strip,
+            .single_threaded = true,
+            .omit_frame_pointer = if (is_release_small) true else null,
+            .unwind_tables = if (is_release_small) .none else null,
         }),
     });
     bookmark_exe.root_module.addOptions("build_options", build_options);

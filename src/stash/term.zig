@@ -26,7 +26,7 @@ pub fn stdoutIsTerminal() bool {
 
 pub fn colorEnabled(enabled: bool) bool {
     if (!enabled or !stdoutIsTerminal()) return false;
-    if (env("NO_COLOR")) |value| {
+    if (runtime.env("NO_COLOR")) |value| {
         if (value.len > 0) return false;
     }
     return true;
@@ -39,7 +39,7 @@ pub const PageOptions = struct {
 pub fn shouldPage(options: PageOptions) bool {
     if (!stdoutIsTerminal()) return false;
     if (options.disable_env) |key| {
-        if (env(key) != null) return false;
+        if (runtime.env(key) != null) return false;
     }
     return true;
 }
@@ -99,15 +99,9 @@ pub const Output = struct {
     }
 };
 
-pub fn page(allocator: Allocator, content: []const u8) !void {
-    var output = try Output.init(allocator, .{});
-    try output.writeAll(content);
-    try output.deinit();
-}
-
 fn spawnPager(allocator: Allocator) !std.process.Child {
     var argv: std.ArrayList([]const u8) = .empty;
-    if (env("PAGER")) |pager| {
+    if (runtime.env("PAGER")) |pager| {
         var parts = std.mem.tokenizeAny(u8, pager, " \t\r\n");
         while (parts.next()) |part| try argv.append(allocator, part);
     } else {
@@ -121,7 +115,7 @@ fn spawnPager(allocator: Allocator) !std.process.Child {
 
     return spawnPagerWith(argv.items) catch |err| switch (err) {
         error.FileNotFound => {
-            if (env("PAGER") == null and std.mem.eql(u8, argv.items[0], "less")) {
+            if (runtime.env("PAGER") == null and std.mem.eql(u8, argv.items[0], "less")) {
                 return spawnPagerWith(&.{"more"});
             }
             return err;
@@ -137,8 +131,4 @@ fn spawnPagerWith(argv: []const []const u8) !std.process.Child {
         .stdout = .inherit,
         .stderr = .inherit,
     });
-}
-
-fn env(key: []const u8) ?[]const u8 {
-    return std.process.Environ.getPosix(runtime.process_env, key);
 }

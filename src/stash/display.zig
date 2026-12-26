@@ -552,41 +552,9 @@ fn writeLine(writer: anytype, line: []const u8, width: ?usize) !void {
     try writer.writeByte('\n');
 }
 
-fn writeRawLine(writer: anytype, line: []const u8, width: ?usize) !void {
-    if (width) |w| {
-        if (w == 0) return;
-        if (line.len <= w) {
-            try writer.writeAll(line);
-            return;
-        }
-        var visible: usize = 0;
-        var i: usize = 0;
-        var saw_ansi = false;
-        while (i < line.len) {
-            if (line[i] == 0x1b and i + 1 < line.len and line[i + 1] == '[') {
-                var end = i + 2;
-                while (end < line.len and !(line[end] >= 0x40 and line[end] <= 0x7e)) end += 1;
-                if (end < line.len) end += 1;
-                saw_ansi = true;
-                i = end;
-                continue;
-            }
-            if (visible >= w) break;
-            const len = std.unicode.utf8ByteSequenceLength(line[i]) catch 1;
-            const end = @min(i + len, line.len);
-            visible += 1;
-            i = end;
-        }
-        try writer.writeAll(line[0..i]);
-        if (visible >= w and saw_ansi) try writer.writeAll("\x1b[0m");
-    } else {
-        try writer.writeAll(line);
-    }
-}
-
-fn trimAnsiToWidth(allocator: Allocator, value: []const u8, width: usize) ![]const u8 {
-    if (width == 0) return "";
-    if (value.len <= width) return value;
+fn ansiPrefixEnd(value: []const u8, width: usize) struct { end: usize, needs_reset: bool } {
+    if (width == 0) return .{ .end = 0, .needs_reset = false };
+    if (value.len <= width) return .{ .end = value.len, .needs_reset = false };
     var visible: usize = 0;
     var i: usize = 0;
     var saw_ansi = false;
@@ -601,12 +569,20 @@ fn trimAnsiToWidth(allocator: Allocator, value: []const u8, width: usize) ![]con
         }
         if (visible >= width) break;
         const len = std.unicode.utf8ByteSequenceLength(value[i]) catch 1;
-        const end = @min(i + len, value.len);
         visible += 1;
-        i = end;
+        i = @min(i + len, value.len);
     }
-    if (visible >= width and saw_ansi) return std.mem.concat(allocator, u8, &.{ value[0..i], "\x1b[0m" });
-    return value[0..i];
+    return .{ .end = i, .needs_reset = visible >= width and saw_ansi };
+}
+
+fn writeRawLine(writer: anytype, line: []const u8, width: ?usize) !void {
+    if (width) |w| {
+        const res = ansiPrefixEnd(line, w);
+        if (res.end > 0) try writer.writeAll(line[0..res.end]);
+        if (res.needs_reset) try writer.writeAll("\x1b[0m");
+    } else {
+        try writer.writeAll(line);
+    }
 }
 
 pub fn writableAttrKey(key: []const u8) bool {
@@ -625,13 +601,12 @@ pub fn writableAttrKey(key: []const u8) bool {
 }
 
 const DateNow = struct {
-    secs: i64,
     year: i32,
 
     fn current() DateNow {
         const secs: i64 = @intCast(@divFloor(date_format.nowNs(), std.time.ns_per_s));
         const now = date_format.civilFromUnix(secs);
-        return .{ .secs = secs, .year = now.year };
+        return .{ .year = now.year };
     }
 };
 
@@ -643,17 +618,9 @@ fn formatDateBuf(buf: *[32]u8, ts: []const u8, mode: DateMode, now_cache: *?Date
         now_cache.* = cur;
         break :blk cur;
     };
-    if (mode == .ls) {
-        const mons = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-        if (parts.year == now.year) return std.fmt.bufPrint(buf, "{s} {d: >2} {d:0>2}:{d:0>2}", .{ mons[parts.month - 1], parts.day, parts.hour, parts.min }) catch ts;
-        return std.fmt.bufPrint(buf, "{s} {d: >2}  {d}", .{ mons[parts.month - 1], parts.day, parts.year }) catch ts;
-    }
-    const then = unixFromParts(parts);
-    const delta = @max(@as(i64, 0), now.secs - then);
-    if (delta < 60) return std.fmt.bufPrint(buf, "{}s ago", .{delta}) catch ts;
-    if (delta < 3600) return std.fmt.bufPrint(buf, "{}m ago", .{@divFloor(delta, 60)}) catch ts;
-    if (delta < 86400) return std.fmt.bufPrint(buf, "{}h ago", .{@divFloor(delta, 3600)}) catch ts;
-    return std.fmt.bufPrint(buf, "{}d ago", .{@divFloor(delta, 86400)}) catch ts;
+    const mons = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    if (parts.year == now.year) return std.fmt.bufPrint(buf, "{s} {d: >2} {d:0>2}:{d:0>2}", .{ mons[parts.month - 1], parts.day, parts.hour, parts.min }) catch ts;
+    return std.fmt.bufPrint(buf, "{s} {d: >2}  {d}", .{ mons[parts.month - 1], parts.day, parts.year }) catch ts;
 }
 
 const DateParts = date_format.DateParts;
@@ -670,35 +637,33 @@ fn parseTsParts(ts: []const u8) ?DateParts {
     };
 }
 
-fn unixFromParts(p: DateParts) i64 {
-    var y: i64 = p.year;
-    const m: i64 = p.month;
-    y -= if (m <= 2) 1 else 0;
-    const era = @divFloor(if (y >= 0) y else y - 399, 400);
-    const yoe = y - era * 400;
-    const doy = @divFloor(153 * (m + if (m > 2) @as(i64, -3) else @as(i64, 9)) + 2, 5) + p.day - 1;
-    const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
-    return (era * 146097 + doe - 719468) * 86400 + p.hour * 3600 + p.min * 60 + p.sec;
+fn formatUnitSize(buf: anytype, n: i64, unit: i64, suffix: u8) []const u8 {
+    const num: i128 = @as(i128, n) * 10 + @divTrunc(@as(i128, unit), 2);
+    const tenths: i64 = @intCast(@divTrunc(num, unit));
+    return std.fmt.bufPrint(buf, "{d}.{d}{c}", .{ @divTrunc(tenths, 10), @mod(tenths, 10), suffix }) catch "";
 }
 
 fn humanSizeBuf(buf: anytype, n: i64) []const u8 {
     if (n < 1024) return std.fmt.bufPrint(buf, "{}B", .{n}) catch "";
-    if (n < 1024 * 1024) return std.fmt.bufPrint(buf, "{d:.1}K", .{@as(f64, @floatFromInt(n)) / 1024.0}) catch "";
-    if (n < 1024 * 1024 * 1024) return std.fmt.bufPrint(buf, "{d:.1}M", .{@as(f64, @floatFromInt(n)) / (1024.0 * 1024.0)}) catch "";
-    return std.fmt.bufPrint(buf, "{d:.1}G", .{@as(f64, @floatFromInt(n)) / (1024.0 * 1024.0 * 1024.0)}) catch "";
+    if (n < 1024 * 1024) return formatUnitSize(buf, n, 1024, 'K');
+    if (n < 1024 * 1024 * 1024) return formatUnitSize(buf, n, 1024 * 1024, 'M');
+    return formatUnitSize(buf, n, 1024 * 1024 * 1024, 'G');
+}
+
+fn escapedByte(b: u8) ?[]const u8 {
+    return switch (b) {
+        '\\' => "\\\\",
+        '\n' => "\\n",
+        '\r' => "\\r",
+        '\t' => "\\t",
+        else => null,
+    };
 }
 
 pub fn printEscapedDisplay(writer: anytype, value: []const u8) !void {
     var start: usize = 0;
     for (value, 0..) |b, i| {
-        const esc: ?[]const u8 = switch (b) {
-            '\\' => "\\\\",
-            '\n' => "\\n",
-            '\r' => "\\r",
-            '\t' => "\\t",
-            else => null,
-        };
-        if (esc) |s| {
+        if (escapedByte(b)) |s| {
             if (i > start) try writer.writeAll(value[start..i]);
             try writer.writeAll(s);
             start = i + 1;
@@ -710,14 +675,7 @@ pub fn printEscapedDisplay(writer: anytype, value: []const u8) !void {
 fn appendEscapedDisplay(allocator: Allocator, out: *std.ArrayList(u8), value: []const u8) !void {
     var start: usize = 0;
     for (value, 0..) |b, i| {
-        const esc: ?[]const u8 = switch (b) {
-            '\\' => "\\\\",
-            '\n' => "\\n",
-            '\r' => "\\r",
-            '\t' => "\\t",
-            else => null,
-        };
-        if (esc) |s| {
+        if (escapedByte(b)) |s| {
             if (i > start) try out.appendSlice(allocator, value[start..i]);
             try out.appendSlice(allocator, s);
             start = i + 1;
@@ -757,12 +715,27 @@ pub fn printJsonString(writer: anytype, value: []const u8) !void {
 }
 
 test "listing width respects UTF-8 boundaries and resets truncated colors" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-    try std.testing.expectEqualStrings("aβ", try trimAnsiToWidth(alloc, "aβc", 2));
-    try std.testing.expectEqualStrings("\x1b[31maβ\x1b[0m", try trimAnsiToWidth(alloc, "\x1b[31maβc", 2));
-    try std.testing.expectEqualStrings("", try trimAnsiToWidth(alloc, "abc", 0));
+    var buf: [64]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+    try writeRawLine(&w, "aβc", 2);
+    try std.testing.expectEqualStrings("aβ", w.buffered());
+
+    w.end = 0;
+    try writeRawLine(&w, "\x1b[31maβc", 2);
+    try std.testing.expectEqualStrings("\x1b[31maβ\x1b[0m", w.buffered());
+
+    w.end = 0;
+    try writeRawLine(&w, "abc", 0);
+    try std.testing.expectEqualStrings("", w.buffered());
+}
+
+test "humanSizeBuf formats bytes, KiB, MiB, GiB with rounding" {
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("512B", humanSizeBuf(&buf, 512));
+    try std.testing.expectEqualStrings("1.0K", humanSizeBuf(&buf, 1024));
+    try std.testing.expectEqualStrings("1.5K", humanSizeBuf(&buf, 1536));
+    try std.testing.expectEqualStrings("2.0M", humanSizeBuf(&buf, 2 * 1024 * 1024));
+    try std.testing.expectEqualStrings("1.0G", humanSizeBuf(&buf, 1024 * 1024 * 1024));
 }
 
 test "JSON listing preserves escaping and one-based string references" {
