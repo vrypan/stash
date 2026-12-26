@@ -18,7 +18,7 @@ When `stash` is reading from stdin, `Ctrl-C` saves captured input before exit.
 Stash a file directly:
 
 ```bash
-stash Makefile
+stash push Makefile
 stash push path/to/file.txt
 ```
 

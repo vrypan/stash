@@ -3,7 +3,7 @@
 ## Commands
 
 ```text
-stash [file]
+stash [options]
 stash push [file]
 stash tee
 stash cat [ref...]

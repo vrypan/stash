@@ -8,14 +8,9 @@ pub fn build(b: *std.Build) void {
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "version", version);
 
-    const cli_mod = b.createModule(.{
-        .root_source_file = b.path("lib/cli/cli.zig"),
-    });
-
-    const completion_lib_mod = b.createModule(.{
-        .root_source_file = b.path("lib/cli/completion.zig"),
-    });
-    completion_lib_mod.addImport("cli", cli_mod);
+    const zecli = b.dependency("zecli", .{});
+    const cli_mod = zecli.module("cli");
+    const completion_lib_mod = zecli.module("completion");
 
     const stash_mod = b.createModule(.{
         .root_source_file = b.path("lib/stash/stash.zig"),
@@ -43,6 +38,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
+    completion_exe.root_module.addOptions("build_options", build_options);
     completion_exe.root_module.addImport("cli", cli_mod);
     completion_exe.root_module.addImport("completion", completion_lib_mod);
     completion_exe.root_module.addImport("stash", stash_mod);
@@ -66,15 +62,6 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the Zig stash binary");
     run_step.dependOn(&run_cmd.step);
 
-    const cli_test = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("lib/cli/cli.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_cli_test = b.addRunArtifact(cli_test);
-
     const stash_test = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("lib/stash/stash.zig"),
@@ -97,7 +84,6 @@ pub fn build(b: *std.Build) void {
     const run_cmd_test = b.addRunArtifact(cmd_test);
 
     const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&run_cli_test.step);
     test_step.dependOn(&run_stash_test.step);
     test_step.dependOn(&run_cmd_test.step);
 }

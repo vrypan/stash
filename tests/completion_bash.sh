@@ -62,15 +62,11 @@ assert_contains "root: flags"         "$result" "--attr"
 assert_contains "root: flags"         "$result" "--version"
 assert_excludes "root: flags no cmd"  "$result" "ls"
 
-# stash ls <tab> → ls flags
-result=$(complete_stash "stash ls ")
-assert_contains "ls: flags"           "$result" "--number"
-assert_contains "ls: flags"           "$result" "--reverse"
-assert_contains "ls: flags"           "$result" "--json"
-
 # stash ls -<tab> → ls flags
 result=$(complete_stash "stash ls -")
 assert_contains "ls -: flags"         "$result" "--number"
+assert_contains "ls -: flags"         "$result" "--reverse"
+assert_contains "ls -: flags"         "$result" "--json"
 assert_contains "ls -: short flags"   "$result" "-n"
 assert_contains "ls -: short flags"   "$result" "-r"
 
@@ -80,16 +76,16 @@ assert_contains "ls --n: --number"    "$result" "--number"
 assert_contains "ls --n: --name"      "$result" "--name"
 assert_excludes "ls --n: no --json"   "$result" "--json"
 
-# stash push <tab> → push flags (not ls flags)
-result=$(complete_stash "stash push ")
-assert_contains "push: flags"         "$result" "--attr"
-assert_excludes "push: no ls flags"   "$result" "--number"
+# stash push -<tab> → push flags (not ls flags)
+result=$(complete_stash "stash push -")
+assert_contains "push -: flags"       "$result" "--attr"
+assert_excludes "push -: no ls flags" "$result" "--number"
 
-# stash rm <tab> → rm flags
-result=$(complete_stash "stash rm ")
-assert_contains "rm: flags"           "$result" "--force"
-assert_contains "rm: flags"           "$result" "--attr"
-assert_excludes "rm: no ls flags"     "$result" "--number"
+# stash rm -<tab> → rm flags
+result=$(complete_stash "stash rm -")
+assert_contains "rm -: flags"         "$result" "--force"
+assert_contains "rm -: flags"         "$result" "--attr"
+assert_excludes "rm -: no ls flags"   "$result" "--number"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

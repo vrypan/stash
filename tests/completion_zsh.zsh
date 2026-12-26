@@ -14,8 +14,9 @@ compdef() { : }
 # Load the completion, then override the utilities it calls with mocks.
 source <("$BINARY" zsh)
 
-# Mock _describe: captures items from the named array that match PREFIX.
+# Mock _describe: handles optional `-t <tag>` prefix, captures items matching PREFIX.
 _describe() {
+    [[ $1 == '-t' ]] && shift 2
     local msg=$1 arr_name=$2
     local _ref="${arr_name}[@]"
     local -a arr
@@ -28,14 +29,15 @@ _describe() {
 }
 
 # Mock _arguments: extracts flag names from spec strings and captures matches.
-# Handles '(-x --flag)'{-x,--flag}'[desc]:val:' after brace expansion, and
-# sets state=command when a ->command transition spec is present.
+# Handles '(-x+ --flag=)'{-x+,--flag=}'[desc]:val:' after brace expansion, and
+# transitions state=command / state=args when ->command / ->args specs are present.
 _arguments() {
-    local spec flag
+    local spec flag has_command=0 has_args=0
     for spec in "$@"; do
-        [[ $spec == '-C' ]] && continue
-        if [[ $spec == *'->command' ]]; then
-            state=command
+        [[ $spec == '-C' || $spec == '-S' ]] && continue
+        [[ $spec == *'->command' ]] && has_command=1 && continue
+        [[ $spec == *'->args' ]] && has_args=1 && continue
+        if (( CURRENT > 2 && has_args )); then
             continue
         fi
         flag="$spec"
@@ -44,10 +46,24 @@ _arguments() {
         # Strip description '[...]' and value spec ':...'
         flag="${flag%%\[*}"
         flag="${flag%%:*}"
+        # Strip zsh value suffix '=' or '+'
+        flag="${flag%=}"
+        flag="${flag%+}"
         if [[ $flag == --* || $flag == -[a-zA-Z] ]]; then
             [[ -z $PREFIX || $flag == ${PREFIX}* ]] && _test_completions+=("$flag")
         fi
     done
+    if (( CURRENT > 2 && has_args )); then
+        words=("${words[@]:1}")
+        CURRENT=$(( CURRENT - 1 ))
+        state=args
+        return 1
+    fi
+    if (( has_command )) && [[ $PREFIX != -* ]]; then
+        state=command
+        return 1
+    fi
+    return 0
 }
 
 _files() { _test_completions+=('<files>') }

@@ -21,12 +21,15 @@ const version = build_options.version;
 
 const PushMode = enum { push, tee, auto };
 
-const CommandName = enum { root, push, tee, cat, grep, ls, attr, attrs, path, rm };
+const print_choices = [_][]const u8{ "stdout", "stderr", "null", "1", "2", "0" };
+const ls_id_choices = [_][]const u8{ "short", "full", "pos" };
+const grep_id_choices = [_][]const u8{ "short", "full" };
+const attrs_choices = [_][]const u8{ "none", "list", "count", "flag" };
 
 const root_flags = [_]cli.FlagSpec{
     .{ .name = "attr", .short = 'a', .value = .string, .value_name = "key=value", .description = "Set attribute key=value", .repeatable = true, .attached_short_value = true },
     .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
-    .{ .name = "print", .value = .string, .value_name = "TARGET", .description = "Where to print the generated entry ID: stdout, stderr, null, 1, 2, or 0", .default_value = "null" },
+    .{ .name = "print", .value = .string, .value_name = "TARGET", .description = "Where to print the generated entry ID", .default_value = "null", .choices = &print_choices },
     .{ .name = "replace", .value = .string, .value_name = "REF", .description = "Store input as a new entry, inherit REF's attributes, then remove REF" },
     .{ .name = "save-on-error", .value = .bool_optional, .value_name = "BOOL", .description = "Save captured input if the input stream is interrupted", .default_value = "true" },
     .{ .name = "version", .short = 'V', .description = "Print version" },
@@ -35,22 +38,9 @@ const root_flags = [_]cli.FlagSpec{
 const push_flags = [_]cli.FlagSpec{
     .{ .name = "attr", .short = 'a', .value = .string, .value_name = "key=value", .description = "Set attribute key=value", .repeatable = true, .attached_short_value = true },
     .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
-    .{ .name = "print", .value = .string, .value_name = "TARGET", .description = "Where to print the generated entry ID: stdout, stderr, null, 1, 2, or 0", .default_value = "null" },
+    .{ .name = "print", .value = .string, .value_name = "TARGET", .description = "Where to print the generated entry ID", .default_value = "null", .choices = &print_choices },
     .{ .name = "replace", .value = .string, .value_name = "REF", .description = "Store input as a new entry, inherit REF's attributes, then remove REF" },
     .{ .name = "save-on-error", .value = .bool_optional, .value_name = "BOOL", .description = "Save captured input if the input stream is interrupted", .default_value = "true" },
-};
-
-const tee_flags = [_]cli.FlagSpec{
-    .{ .name = "attr", .short = 'a', .value = .string, .value_name = "key=value", .description = "Set attribute key=value", .repeatable = true, .attached_short_value = true },
-    .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
-    .{ .name = "print", .value = .string, .value_name = "TARGET", .description = "Where to print the generated entry ID: stdout, stderr, null, 1, 2, or 0", .default_value = "null" },
-    .{ .name = "replace", .value = .string, .value_name = "REF", .description = "Store input as a new entry, inherit REF's attributes, then remove REF" },
-    .{ .name = "save-on-error", .value = .bool_optional, .value_name = "BOOL", .description = "Save captured input if the input stream is interrupted", .default_value = "true" },
-};
-
-const ref_filter_flags = [_]cli.FlagSpec{
-    .{ .name = "attr", .short = 'a', .value = .string, .value_name = "FILTER", .description = "Attribute filter: name or name=value", .repeatable = true, .attached_short_value = true },
-    .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
 };
 
 const cat_flags = [_]cli.FlagSpec{
@@ -66,14 +56,14 @@ const cat_flags = [_]cli.FlagSpec{
 const ls_flags = [_]cli.FlagSpec{
     .{ .name = "after", .value = .string, .value_name = "REF", .description = "Show entries newer than the referenced entry" },
     .{ .name = "attr", .short = 'a', .value = .string, .value_name = "ATTR", .description = "Filter or display attributes", .repeatable = true, .attached_short_value = true },
-    .{ .name = "attrs", .value = .string, .value_name = "MODE", .description = "Attribute display: none, list, count, or flag" },
+    .{ .name = "attrs", .value = .string, .value_name = "MODE", .description = "Attribute display mode", .default_value = "none", .choices = &attrs_choices },
     .{ .name = "before", .value = .string, .value_name = "REF", .description = "Show entries older than the referenced entry" },
     .{ .name = "bytes", .description = "Include raw byte-count column" },
     .{ .name = "color", .value = .bool_required, .value_name = "BOOL", .description = "Color output", .default_value = "true" },
     .{ .name = "date", .description = "Include date column using ls-style dates" },
     .{ .name = "format", .value = .string, .value_name = "FMT", .description = "Print entries using a format string" },
     .{ .name = "headers", .description = "Print a header row for tabular output" },
-    .{ .name = "id", .value = .string, .value_name = "MODE", .description = "ID display: short, full, or pos" },
+    .{ .name = "id", .value = .string, .value_name = "MODE", .description = "ID display mode", .default_value = "short", .choices = &ls_id_choices },
     .{ .name = "json", .description = "Output listing as rich JSON" },
     .{ .name = "long", .short = 'l', .description = "Alias for --date --size --attrs=flag --preview" },
     .{ .name = "name", .description = "Include filename attribute if available" },
@@ -85,10 +75,31 @@ const ls_flags = [_]cli.FlagSpec{
     .{ .name = "width", .short = 'w', .value = .int, .value_name = "N", .description = "Maximum output line width; 0 uses terminal width", .default_value = "0", .attached_short_value = true },
 };
 
+const ls_help_sections = [_]cli.HelpSection{.{
+    .title = "Format Tokens",
+    .entries = &.{
+        .{ .name = "%i", .description = "short ID" },
+        .{ .name = "%I", .description = "full ID" },
+        .{ .name = "%n", .description = "stack position" },
+        .{ .name = "%dt", .description = "raw timestamp" },
+        .{ .name = "%dh", .description = "ls-style date" },
+        .{ .name = "%di", .description = "ISO date" },
+        .{ .name = "%sh", .description = "human-readable size" },
+        .{ .name = "%sb", .description = "raw byte count" },
+        .{ .name = "%p", .description = "preview" },
+        .{ .name = "%a{key}", .description = "attribute value" },
+        .{ .name = "%Af", .description = "attribute flag" },
+        .{ .name = "%Al", .description = "attribute list" },
+        .{ .name = "%Ac", .description = "attribute count" },
+        .{ .name = "%%", .description = "literal %" },
+        .{ .name = "\\n \\r \\t \\\\", .description = "escapes" },
+    },
+}};
+
 const attr_flags = [_]cli.FlagSpec{
     .{ .name = "json", .description = "Print attributes as JSON" },
     .{ .name = "preview", .short = 'p', .description = "Include the preview pseudo-attribute" },
-    .{ .name = "separator", .value = .string, .value_name = "SEP", .description = "Separator for text output", .default_value = "\\t" },
+    .{ .name = "separator", .value = .string, .value_name = "SEP", .description = "Separator for text output (default: tab)" },
     .{ .name = "unset", .value = .string, .value_name = "KEY", .description = "Remove a writable attribute", .repeatable = true },
 };
 
@@ -113,7 +124,7 @@ const grep_flags = [_]cli.FlagSpec{
     .{ .name = "attr", .short = 'a', .value = .string, .value_name = "FILTER", .description = "Attribute filter: name or name=value", .repeatable = true, .attached_short_value = true },
     .{ .name = "before-context", .short = 'B', .value = .int, .value_name = "N", .description = "Print N lines of leading context before each match", .attached_short_value = true },
     .{ .name = "context", .short = 'C', .value = .int, .value_name = "N", .description = "Print N lines of leading and trailing context around each match", .attached_short_value = true },
-    .{ .name = "id", .value = .string, .value_name = "MODE", .description = "ID display: short or full" },
+    .{ .name = "id", .value = .string, .value_name = "MODE", .description = "ID display mode", .default_value = "short", .choices = &grep_id_choices },
     .{ .name = "ids", .short = 'l', .description = "Print only IDs of entries with matches" },
     .{ .name = "ignore-case", .short = 'i', .description = "Case-insensitive matching (ASCII)" },
     .{ .name = "json", .description = "Output matches as JSON" },
@@ -123,24 +134,8 @@ const grep_flags = [_]cli.FlagSpec{
     .{ .name = "pocket", .value = .string, .value_name = "VALUE", .description = "Alias for --attr pocket=VALUE", .repeatable = true },
 };
 
-const grep_arguments = [_]cli.ArgumentSpec{
-    .{ .name = "PATTERN", .description = "Substring to search for in entry data" },
-};
-
-pub const commands = [_]cli.CommandEntry{
-    .{ .name = "attr", .description = "Show or update entry attributes" },
-    .{ .name = "attrs", .description = "List attribute keys across the stash" },
-    .{ .name = "cat", .description = "Print an entry's raw data to stdout" },
-    .{ .name = "grep", .description = "Search entry data for a substring" },
-    .{ .name = "ls", .description = "List entries" },
-    .{ .name = "path", .description = "Print stash paths" },
-    .{ .name = "push", .description = "Store stdin and return the entry key" },
-    .{ .name = "rm", .description = "Remove entries" },
-    .{ .name = "tee", .description = "Store stdin and forward it to stdout" },
-};
-
 const file_argument = [_]cli.ArgumentSpec{
-    .{ .name = "FILE", .description = "Optional file to stash; reads stdin when omitted" },
+    .{ .name = "FILE", .description = "Optional file to stash; reads stdin when omitted", .completion = .files },
 };
 
 const ref_arguments = [_]cli.ArgumentSpec{
@@ -160,34 +155,32 @@ const path_arguments = [_]cli.ArgumentSpec{
     .{ .name = "REF", .description = "Entry ID, stack ref, or stack number" },
 };
 
-pub const root_spec = cli.CommandSpec{ .name = "stash", .description = "A local store for piped output and files.", .usage = "stash [options] [FILE]", .flags = &root_flags, .arguments = &file_argument };
-pub const push_spec = cli.CommandSpec{ .name = "push", .description = "Store stdin and return the entry key", .usage = "stash push [options] [FILE]", .flags = &push_flags, .arguments = &file_argument };
-pub const tee_spec = cli.CommandSpec{ .name = "tee", .description = "Store stdin and forward it to stdout", .usage = "stash tee [options]", .flags = &tee_flags };
-pub const cat_spec = cli.CommandSpec{ .name = "cat", .description = "Print an entry's raw data to stdout", .usage = "stash cat [options] [REF]...", .flags = &cat_flags, .arguments = &ref_arguments };
-pub const ls_spec = cli.CommandSpec{ .name = "ls", .description = "List entries", .usage = "stash ls [options]", .flags = &ls_flags, .extra_help =
-    \\Format tokens:
-    \\  %i       short ID
-    \\  %I       full ID
-    \\  %n       stack position
-    \\  %dt      raw timestamp
-    \\  %dh      ls-style date
-    \\  %di      ISO date
-    \\  %sh      human-readable size
-    \\  %sb      raw byte count
-    \\  %p       preview
-    \\  %a{key}  attribute value
-    \\  %Af      attribute flag
-    \\  %Al      attribute list
-    \\  %Ac      attribute count
-    \\  %%       literal %
-    \\  \n \r \t \\ escapes
-    \\
+const grep_arguments = [_]cli.ArgumentSpec{
+    .{ .name = "PATTERN", .description = "Substring to search for in entry data" },
 };
-pub const attr_spec = cli.CommandSpec{ .name = "attr", .description = "Show or update entry attributes", .usage = "stash attr [options] REF [KEY|key=value]...", .flags = &attr_flags, .arguments = &attr_arguments };
-pub const attrs_spec = cli.CommandSpec{ .name = "attrs", .description = "List attribute keys across the stash", .usage = "stash attrs [options] [KEY]", .flags = &attrs_flags, .arguments = &attrs_arguments };
-pub const path_spec = cli.CommandSpec{ .name = "path", .description = "Print stash paths", .usage = "stash path [options] [REF]", .flags = &path_flags, .arguments = &path_arguments };
-pub const rm_spec = cli.CommandSpec{ .name = "rm", .description = "Remove entries", .usage = "stash rm [options] [REF]...", .flags = &rm_flags, .arguments = &ref_arguments };
-pub const grep_spec = cli.CommandSpec{ .name = "grep", .description = "Search entry data for a substring", .usage = "stash grep [options] [PATTERN]", .flags = &grep_flags, .arguments = &grep_arguments };
+
+const commands = [_]cli.CommandSpec{
+    .{ .name = "attr", .description = "Show or update entry attributes", .usage = "stash attr [options] REF [KEY|key=value]...", .flags = &attr_flags, .arguments = &attr_arguments, .double_dash = .positionals },
+    .{ .name = "attrs", .description = "List attribute keys across the stash", .usage = "stash attrs [options] [KEY]", .flags = &attrs_flags, .arguments = &attrs_arguments, .double_dash = .positionals },
+    .{ .name = "cat", .description = "Print an entry's raw data to stdout", .usage = "stash cat [options] [REF]...", .flags = &cat_flags, .arguments = &ref_arguments, .double_dash = .positionals },
+    .{ .name = "grep", .description = "Search entry data for a substring", .usage = "stash grep [options] [PATTERN]", .flags = &grep_flags, .arguments = &grep_arguments, .double_dash = .positionals },
+    .{ .name = "ls", .description = "List entries", .usage = "stash ls [options]", .flags = &ls_flags, .help_sections = &ls_help_sections },
+    .{ .name = "path", .description = "Print stash paths", .usage = "stash path [options] [REF]", .flags = &path_flags, .arguments = &path_arguments, .double_dash = .positionals },
+    .{ .name = "push", .description = "Store stdin or a file", .usage = "stash push [options] [FILE]", .flags = &push_flags, .arguments = &file_argument, .double_dash = .positionals },
+    .{ .name = "rm", .description = "Remove entries", .usage = "stash rm [options] [REF]...", .flags = &rm_flags, .arguments = &ref_arguments, .double_dash = .positionals },
+    .{ .name = "tee", .description = "Store stdin and forward it to stdout", .usage = "stash tee [options]", .flags = &push_flags },
+};
+
+pub const application = cli.comptimeValidated(.{
+    .name = "stash",
+    .description = "A local store for piped output and files.",
+    .usage = "stash [options] [command]",
+    .flags = &root_flags,
+    .commands = &commands,
+    .extra_help = "stash v" ++ version ++ "\nMore info: https://github.com/vrypan/stash",
+});
+
+const CommandName = cli.CommandEnum(application);
 
 const LsCliOptions = struct {
     id: IdMode = .short,
@@ -229,132 +222,75 @@ pub fn errorMessage(err: anyerror) []const u8 {
 }
 
 pub fn run(init: *const std.process.Init, allocator: Allocator, args: []const [:0]const u8) !u8 {
-    _ = init;
-    if (args.len <= 1) {
-        return cmdPush(allocator, &.{}, .auto);
-    }
-    const first = args[1];
-    if (std.mem.eql(u8, first, "--help") or std.mem.eql(u8, first, "-h")) {
-        try printHelp(allocator, .root);
+    var invocation = try cli.Invocation.init(
+        allocator,
+        runtime.stderrWriter(),
+        application,
+        args[1..],
+        init.environ_map,
+    );
+    defer invocation.deinit(allocator);
+
+    const help_out = cli.helpWriter(
+        runtime.stdoutWriter(),
+        cli.HelpStyle.auto.detect(init.io, .stdout(), init.environ_map),
+    );
+    if (try invocation.printHelpIfRequested(allocator, help_out)) {
         return 0;
     }
-    if (std.mem.eql(u8, first, "--version") or std.mem.eql(u8, first, "-V")) {
+
+    if (invocation.enabled("version")) {
         try runtime.stdoutWriter().print("stash {s}\n", .{version});
         return 0;
     }
-    if (args.len > 2 and (std.mem.eql(u8, args[2], "--help") or std.mem.eql(u8, args[2], "-h"))) {
-        if (commandName(first)) |name| {
-            try printHelp(allocator, name);
-            return 0;
-        }
-        return error.InvalidArgument;
-    }
-    if (std.mem.startsWith(u8, first, "-")) {
-        return cmdPush(allocator, args[1..], .auto);
-    }
-    if (std.mem.eql(u8, first, "push")) return cmdPush(allocator, args[2..], .push);
-    if (std.mem.eql(u8, first, "tee")) return cmdTee(allocator, args[2..]);
-    if (std.mem.eql(u8, first, "cat")) return cmdCat(allocator, args[2..]);
-    if (std.mem.eql(u8, first, "grep")) return cmdGrep(allocator, args[2..]);
-    if (std.mem.eql(u8, first, "path")) return cmdPath(allocator, args[2..]);
-    if (std.mem.eql(u8, first, "attr")) return cmdAttr(allocator, args[2..]);
-    if (std.mem.eql(u8, first, "attrs")) return cmdAttrs(allocator, args[2..]);
-    if (std.mem.eql(u8, first, "ls")) return cmdLs(allocator, args[2..]);
-    if (std.mem.eql(u8, first, "rm")) return cmdRm(allocator, args[2..]);
 
-    return cmdPush(allocator, args[1..], .auto);
+    if (invocation.getCommand()) |command| {
+        return switch (try command.as(CommandName)) {
+            .attr => cmdAttr(allocator, command),
+            .attrs => cmdAttrs(allocator, command),
+            .cat => cmdCat(allocator, command),
+            .grep => cmdGrep(allocator, command),
+            .ls => cmdLs(allocator, command),
+            .path => cmdPath(allocator, command),
+            .push => cmdPush(allocator, command),
+            .rm => cmdRm(allocator, command),
+            .tee => cmdTee(allocator, command),
+        };
+    }
+
+    return cmdPushFromParsed(allocator, &invocation.root, null, .auto);
 }
 
-fn commandName(value: []const u8) ?CommandName {
-    if (std.mem.eql(u8, value, "push")) return .push;
-    if (std.mem.eql(u8, value, "tee")) return .tee;
-    if (std.mem.eql(u8, value, "cat")) return .cat;
-    if (std.mem.eql(u8, value, "grep")) return .grep;
-    if (std.mem.eql(u8, value, "ls")) return .ls;
-    if (std.mem.eql(u8, value, "attr")) return .attr;
-    if (std.mem.eql(u8, value, "attrs")) return .attrs;
-    if (std.mem.eql(u8, value, "path")) return .path;
-    if (std.mem.eql(u8, value, "rm")) return .rm;
-    return null;
-}
-
-fn printHelp(allocator: Allocator, name: CommandName) !void {
-    const out = runtime.stdoutWriter();
-    switch (name) {
-        .root => {
-            try out.print(
-                \\{s}
-                \\v{s}
-                \\
-                \\More info: https://github.com/vrypan/stash
-                \\
-                \\Usage: {s}
-                \\
-            , .{ root_spec.description, version, root_spec.usage });
-            try cli.printCommandList(out, &commands);
-            try cli.printArguments(out, root_spec.arguments);
-            try cli.printOptions(allocator, out, root_spec.flags, true);
-        },
-        .push => try cli.printCommandHelp(allocator, out, push_spec),
-        .tee => try cli.printCommandHelp(allocator, out, tee_spec),
-        .cat => try cli.printCommandHelp(allocator, out, cat_spec),
-        .grep => try cli.printCommandHelp(allocator, out, grep_spec),
-        .ls => try cli.printCommandHelp(allocator, out, ls_spec),
-        .attr => try cli.printCommandHelp(allocator, out, attr_spec),
-        .attrs => try cli.printCommandHelp(allocator, out, attrs_spec),
-        .path => try cli.printCommandHelp(allocator, out, path_spec),
-        .rm => try cli.printCommandHelp(allocator, out, rm_spec),
-    }
-}
-
-fn cmdLs(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
-    var opts = LsCliOptions{};
+fn cmdLs(allocator: Allocator, command: *const cli.Command) !u8 {
     var attr_list: std.ArrayList([]const u8) = .empty;
+    var attr_it = command.getValues([]const u8, "attr");
+    while (attr_it.next()) |v| try attr_list.append(allocator, v);
+
     var pocket_list: std.ArrayList([]const u8) = .empty;
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, ls_spec);
-    for (parsed.flags.items) |flag| {
-        if (std.mem.eql(u8, flag.name, "after")) {
-            opts.after = flag.value.?;
-        } else if (std.mem.eql(u8, flag.name, "attr")) {
-            try attr_list.append(allocator, flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "attrs")) {
-            opts.attrs = try parseAttrsMode(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "before")) {
-            opts.before = flag.value.?;
-        } else if (std.mem.eql(u8, flag.name, "bytes")) {
-            opts.bytes = true;
-        } else if (std.mem.eql(u8, flag.name, "color")) {
-            opts.color = try parseBool(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "date")) {
-            opts.date = true;
-        } else if (std.mem.eql(u8, flag.name, "format")) {
-            opts.format = flag.value.?;
-        } else if (std.mem.eql(u8, flag.name, "headers")) {
-            opts.headers = true;
-        } else if (std.mem.eql(u8, flag.name, "id")) {
-            opts.id = try parseIdMode(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "json")) {
-            opts.json = true;
-        } else if (std.mem.eql(u8, flag.name, "long")) {
-            opts.long = true;
-        } else if (std.mem.eql(u8, flag.name, "name")) {
-            opts.name = true;
-        } else if (std.mem.eql(u8, flag.name, "number")) {
-            opts.number = try parseUsize(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "pocket")) {
-            try pocket_list.append(allocator, flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "preview")) {
-            opts.preview = true;
-        } else if (std.mem.eql(u8, flag.name, "reverse")) {
-            opts.reverse = true;
-        } else if (std.mem.eql(u8, flag.name, "size")) {
-            opts.size = true;
-        } else if (std.mem.eql(u8, flag.name, "width")) {
-            opts.width = try parseUsize(flag.value.?);
-        }
-    }
-    opts.attr = attr_list.items;
-    opts.pocket = pocket_list.items;
+    var pocket_it = command.getValues([]const u8, "pocket");
+    while (pocket_it.next()) |v| try pocket_list.append(allocator, v);
+
+    const opts = LsCliOptions{
+        .id = try parseIdMode(command.getValue([]const u8, "id").?),
+        .attr = attr_list.items,
+        .pocket = pocket_list.items,
+        .attrs = try parseAttrsMode(command.getValue([]const u8, "attrs").?),
+        .number = command.getValue(usize, "number") orelse 0,
+        .before = command.getValue([]const u8, "before"),
+        .after = command.getValue([]const u8, "after"),
+        .reverse = command.enabled("reverse"),
+        .json = command.enabled("json"),
+        .headers = command.enabled("headers"),
+        .date = command.enabled("date"),
+        .size = command.enabled("size"),
+        .bytes = command.enabled("bytes"),
+        .name = command.enabled("name"),
+        .preview = command.enabled("preview"),
+        .format = command.getValue([]const u8, "format"),
+        .long = command.enabled("long"),
+        .width = command.getValue(usize, "width") orelse 0,
+        .color = command.enabled("color"),
+    };
     try cmdLsFromOptions(allocator, &opts);
     return 0;
 }
@@ -378,34 +314,20 @@ fn parseUsize(value: []const u8) !usize {
     return std.fmt.parseInt(usize, value, 10) catch return error.InvalidArgument;
 }
 
-fn parseBool(value: []const u8) !bool {
-    if (std.ascii.eqlIgnoreCase(value, "true") or std.mem.eql(u8, value, "1") or std.ascii.eqlIgnoreCase(value, "yes")) return true;
-    if (std.ascii.eqlIgnoreCase(value, "false") or std.mem.eql(u8, value, "0") or std.ascii.eqlIgnoreCase(value, "no")) return false;
-    return error.InvalidArgument;
+fn cmdPush(allocator: Allocator, command: *const cli.Command) !u8 {
+    const file_arg: ?[]const u8 = if (command.positionals().len == 1) command.positionals()[0] else null;
+    return cmdPushFromParsed(allocator, &command.parsed, file_arg, .push);
 }
 
-fn cmdPush(allocator: Allocator, raw_args: []const [:0]const u8, mode: PushMode) !u8 {
+fn cmdTee(allocator: Allocator, command: *const cli.Command) !u8 {
+    return cmdPushFromParsed(allocator, &command.parsed, null, .tee);
+}
+
+fn cmdPushFromParsed(allocator: Allocator, parsed: *const cli.Parsed, file_arg: ?[]const u8, mode: PushMode) !u8 {
     var attrs: std.ArrayList(Attr) = .empty;
-    var print_target: PrintTarget = .none;
-    var file_arg: ?[]const u8 = null;
-    var save_on_error = true;
-    var replace_ref: ?[]const u8 = null;
-
-    const spec = if (mode == .tee) tee_spec else push_spec;
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, spec);
-    if (mode != .tee and parsed.positionals.items.len == 1) file_arg = parsed.positionals.items[0];
-
-    // Pass 1: everything except attr/pocket, so we know the replace ref
-    // before seeding inherited attributes.
-    for (parsed.flags.items) |flag| {
-        if (std.mem.eql(u8, flag.name, "print")) {
-            print_target = try parsePrintTarget(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "save-on-error")) {
-            save_on_error = try parseBool(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "replace")) {
-            replace_ref = flag.value.?;
-        }
-    }
+    const print_target = try parsePrintTarget(parsed.getValue([]const u8, "print").?);
+    const save_on_error = parsed.enabled("save-on-error");
+    const replace_ref = parsed.getValue([]const u8, "replace");
 
     // Resolve the replaced entry up front (before consuming input) and seed
     // its user attributes at the lowest precedence.
@@ -417,7 +339,7 @@ fn cmdPush(allocator: Allocator, raw_args: []const [:0]const u8, mode: PushMode)
         original_id = id;
     }
 
-    // Pass 2: CLI attrs overwrite inherited ones (flag order preserved).
+    // CLI attrs overwrite inherited ones (flag order preserved).
     for (parsed.flags.items) |flag| {
         if (std.mem.eql(u8, flag.name, "attr")) {
             try appendAttrFlag(allocator, &attrs, flag.value.?);
@@ -444,10 +366,6 @@ fn cmdPush(allocator: Allocator, raw_args: []const [:0]const u8, mode: PushMode)
     try emitId(print_target, result.id);
     if (result.interrupted) return error.InputInterruptedSaved;
     return 0;
-}
-
-fn cmdTee(allocator: Allocator, args: []const [:0]const u8) !u8 {
-    return cmdPush(allocator, args, .tee);
 }
 
 fn rootShouldTee() bool {
@@ -523,35 +441,21 @@ fn parsePositiveUsize(raw: []const u8) !usize {
     return v;
 }
 
-fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
-    var refs: std.ArrayList([]const u8) = .empty;
+fn cmdCat(allocator: Allocator, command: *const cli.Command) !u8 {
     var filters: std.ArrayList(AttrFilter) = .empty;
-    var reverse = false;
-    var headers = false;
-    var json = false;
-    var line_range: ?LineRange = null;
-    var line_numbers = false;
+    var attr_it = command.getValues([]const u8, "attr");
+    while (attr_it.next()) |v| try appendFilter(allocator, &filters, v);
+    var pocket_it = command.getValues([]const u8, "pocket");
+    while (pocket_it.next()) |v| try filters.append(allocator, .{ .key = types.pocket_attr, .value = v });
 
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, cat_spec);
-    for (parsed.flags.items) |flag| {
-        if (std.mem.eql(u8, flag.name, "attr")) {
-            try appendFilter(allocator, &filters, flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "headers")) {
-            headers = true;
-        } else if (std.mem.eql(u8, flag.name, "json")) {
-            json = true;
-        } else if (std.mem.eql(u8, flag.name, "pocket")) {
-            try filters.append(allocator, .{ .key = types.pocket_attr, .value = flag.value.? });
-        } else if (std.mem.eql(u8, flag.name, "reverse")) {
-            reverse = true;
-        } else if (std.mem.eql(u8, flag.name, "lines")) {
-            line_range = try parseLineRange(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "line-numbers")) {
-            line_numbers = true;
-        }
-    }
+    const reverse = command.enabled("reverse");
+    const headers = command.enabled("headers");
+    const json = command.enabled("json");
+    const line_range: ?LineRange = if (command.getValue([]const u8, "lines")) |raw| try parseLineRange(raw) else null;
+    const line_numbers = command.enabled("line-numbers");
+
     if (headers and json) return error.InvalidArgument;
-    for (parsed.positionals.items) |ref| try refs.append(allocator, ref);
+    const refs_slice = command.positionals();
 
     const s = try store.Store.open(allocator, .{});
     const list_opts = store.ListOptions{ .pocket = store.activePocket(allocator) };
@@ -561,7 +465,7 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     if (headers or json) {
         var selected: std.ArrayList(Meta) = .empty;
         if (filters.items.len > 0) {
-            if (refs.items.len > 0) return error.InvalidArgument;
+            if (refs_slice.len > 0) return error.InvalidArgument;
             const items = try s.list(allocator, list_opts);
             var i: usize = 0;
             while (i < items.items.len) : (i += 1) {
@@ -570,13 +474,13 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                     try selected.append(allocator, items.items[idx]);
                 }
             }
-        } else if (refs.items.len == 0) {
+        } else if (refs_slice.len == 0) {
             try selected.append(allocator, try s.resolveMeta(allocator, "", list_opts));
         } else {
             var i: usize = 0;
-            while (i < refs.items.len) : (i += 1) {
-                const idx = if (reverse) refs.items.len - 1 - i else i;
-                try selected.append(allocator, try s.resolveMeta(allocator, refs.items[idx], list_opts));
+            while (i < refs_slice.len) : (i += 1) {
+                const idx = if (reverse) refs_slice.len - 1 - i else i;
+                try selected.append(allocator, try s.resolveMeta(allocator, refs_slice[idx], list_opts));
             }
         }
 
@@ -637,7 +541,7 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
         const out = &stdout.interface;
         if (filters.items.len > 0) {
-            if (refs.items.len > 0) return error.InvalidArgument;
+            if (refs_slice.len > 0) return error.InvalidArgument;
             const items = try s.list(allocator, list_opts);
             var i: usize = 0;
             while (i < items.items.len) : (i += 1) {
@@ -646,14 +550,14 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
                     try s.catIdLines(allocator, items.items[idx].id, range.start, range.end, line_numbers, out);
                 }
             }
-        } else if (refs.items.len == 0) {
+        } else if (refs_slice.len == 0) {
             const id = try s.resolve(allocator, "", list_opts);
             try s.catIdLines(allocator, id, range.start, range.end, line_numbers, out);
         } else {
             var i: usize = 0;
-            while (i < refs.items.len) : (i += 1) {
-                const idx = if (reverse) refs.items.len - 1 - i else i;
-                const id = try s.resolve(allocator, refs.items[idx], list_opts);
+            while (i < refs_slice.len) : (i += 1) {
+                const idx = if (reverse) refs_slice.len - 1 - i else i;
+                const id = try s.resolve(allocator, refs_slice[idx], list_opts);
                 try s.catIdLines(allocator, id, range.start, range.end, line_numbers, out);
             }
         }
@@ -663,47 +567,25 @@ fn cmdCat(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
 
     const stdout = runtime.stdoutWriter();
     if (filters.items.len > 0) {
-        if (refs.items.len > 0) return error.InvalidArgument;
+        if (refs_slice.len > 0) return error.InvalidArgument;
         const items = try s.list(allocator, list_opts);
         var i: usize = 0;
         while (i < items.items.len) : (i += 1) {
             const idx = if (reverse) i else items.items.len - 1 - i;
             if (matchesFilters(&items.items[idx], filters.items)) try s.catId(allocator, items.items[idx].id, stdout);
         }
-    } else if (refs.items.len == 0) {
+    } else if (refs_slice.len == 0) {
         const id = try s.resolve(allocator, "", list_opts);
         try s.catId(allocator, id, stdout);
     } else {
         var i: usize = 0;
-        while (i < refs.items.len) : (i += 1) {
-            const idx = if (reverse) refs.items.len - 1 - i else i;
-            const id = try s.resolve(allocator, refs.items[idx], list_opts);
+        while (i < refs_slice.len) : (i += 1) {
+            const idx = if (reverse) refs_slice.len - 1 - i else i;
+            const id = try s.resolve(allocator, refs_slice[idx], list_opts);
             try s.catId(allocator, id, stdout);
         }
     }
     return 0;
-}
-
-fn parseRefsAndFilters(
-    allocator: Allocator,
-    raw_args: []const [:0]const u8,
-    refs: *std.ArrayList([]const u8),
-    filters: *std.ArrayList(AttrFilter),
-    reverse: *bool,
-    allow_reverse: bool,
-) !void {
-    const spec = if (allow_reverse) cat_spec else cli.CommandSpec{ .name = "cat", .description = cat_spec.description, .usage = cat_spec.usage, .flags = &ref_filter_flags, .arguments = &ref_arguments };
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, spec);
-    for (parsed.flags.items) |flag| {
-        if (std.mem.eql(u8, flag.name, "attr")) {
-            try appendFilter(allocator, filters, flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "pocket")) {
-            try filters.append(allocator, .{ .key = types.pocket_attr, .value = flag.value.? });
-        } else if (std.mem.eql(u8, flag.name, "reverse")) {
-            reverse.* = true;
-        }
-    }
-    for (parsed.positionals.items) |ref| try refs.append(allocator, ref);
 }
 
 fn appendFilter(allocator: Allocator, filters: *std.ArrayList(AttrFilter), value: []const u8) !void {
@@ -858,49 +740,37 @@ const GrepWorker = struct {
     }
 };
 
-fn cmdGrep(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
+fn cmdGrep(allocator: Allocator, command: *const cli.Command) !u8 {
     var filters: std.ArrayList(AttrFilter) = .empty;
     var raw_patterns: std.ArrayList([]const u8) = .empty;
-    var ignore_case = false;
-    var ids_only = false;
-    var json = false;
-    var id_mode: IdMode = .short;
-    var number: usize = 0;
-    var max_count: usize = 0;
+    for (command.positionals()) |pos| try raw_patterns.append(allocator, pos);
+
+    var pat_it = command.getValues([]const u8, "pattern");
+    while (pat_it.next()) |v| try raw_patterns.append(allocator, v);
+
+    var attr_it = command.getValues([]const u8, "attr");
+    while (attr_it.next()) |v| try appendFilter(allocator, &filters, v);
+
+    var pocket_it = command.getValues([]const u8, "pocket");
+    while (pocket_it.next()) |v| try filters.append(allocator, .{ .key = types.pocket_attr, .value = v });
+
+    const ignore_case = command.enabled("ignore-case");
+    const ids_only = command.enabled("ids");
+    const json = command.enabled("json");
+    const id_mode = try parseIdMode(command.getValue([]const u8, "id").?);
+    const number = command.getValue(usize, "number") orelse 0;
+    const max_count = command.getValue(usize, "max-count") orelse 0;
+
     var before_ctx: usize = 0;
     var after_ctx: usize = 0;
-
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, grep_spec);
-    for (parsed.positionals.items) |pos| try raw_patterns.append(allocator, pos);
-    for (parsed.flags.items) |flag| {
+    for (command.parsed.flags.items) |flag| {
         if (std.mem.eql(u8, flag.name, "after-context")) {
-            after_ctx = try parseUsize(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "attr")) {
-            try appendFilter(allocator, &filters, flag.value.?);
+            after_ctx = flag.parsed_value.int;
         } else if (std.mem.eql(u8, flag.name, "before-context")) {
-            before_ctx = try parseUsize(flag.value.?);
+            before_ctx = flag.parsed_value.int;
         } else if (std.mem.eql(u8, flag.name, "context")) {
-            const n = try parseUsize(flag.value.?);
-            before_ctx = n;
-            after_ctx = n;
-        } else if (std.mem.eql(u8, flag.name, "pattern")) {
-            try raw_patterns.append(allocator, flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "pocket")) {
-            try filters.append(allocator, .{ .key = types.pocket_attr, .value = flag.value.? });
-        } else if (std.mem.eql(u8, flag.name, "id")) {
-            const m = try parseIdMode(flag.value.?);
-            if (m == .pos) return error.InvalidArgument;
-            id_mode = m;
-        } else if (std.mem.eql(u8, flag.name, "ids")) {
-            ids_only = true;
-        } else if (std.mem.eql(u8, flag.name, "ignore-case")) {
-            ignore_case = true;
-        } else if (std.mem.eql(u8, flag.name, "json")) {
-            json = true;
-        } else if (std.mem.eql(u8, flag.name, "max-count")) {
-            max_count = try parseUsize(flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "number")) {
-            number = try parseUsize(flag.value.?);
+            before_ctx = flag.parsed_value.int;
+            after_ctx = flag.parsed_value.int;
         }
     }
     if (raw_patterns.items.len == 0) return error.InvalidArgument;
@@ -1069,15 +939,10 @@ fn requireConfirmation(allocator: Allocator, items: []const Meta, force: bool) !
     return confirmRemoval(allocator, items);
 }
 
-fn cmdPath(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
-    var want_attr = false;
-    var want_dir = false;
-    var ref: ?[]const u8 = null;
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, path_spec);
-    if (parsed.positionals.items.len == 1) ref = parsed.positionals.items[0];
-    for (parsed.flags.items) |flag| {
-        if (std.mem.eql(u8, flag.name, "attr")) want_attr = true else if (std.mem.eql(u8, flag.name, "dir")) want_dir = true;
-    }
+fn cmdPath(allocator: Allocator, command: *const cli.Command) !u8 {
+    const want_attr = command.enabled("attr");
+    const want_dir = command.enabled("dir");
+    const ref: ?[]const u8 = if (command.positionals().len == 1) command.positionals()[0] else null;
     const s = try store.Store.open(allocator, .{});
     const out = runtime.stdoutWriter();
     if (ref) |r| {
@@ -1095,32 +960,22 @@ fn cmdPath(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     return 0;
 }
 
-fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
-    var json = false;
-    var preview = false;
-    var separator: []const u8 = "\t";
+fn cmdAttr(allocator: Allocator, command: *const cli.Command) !u8 {
+    const json = command.enabled("json");
+    const preview = command.enabled("preview");
+    const separator = command.getValue([]const u8, "separator") orelse "\t";
     var unset: std.ArrayList([]const u8) = .empty;
-    var items: std.ArrayList([]const u8) = .empty;
+    var unset_it = command.getValues([]const u8, "unset");
+    while (unset_it.next()) |v| try unset.append(allocator, v);
 
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, attr_spec);
+    const positionals = command.positionals();
     const s = try store.Store.open(allocator, .{});
-    var meta = try s.resolveMeta(allocator, parsed.positionals.items[0], .{ .pocket = store.activePocket(allocator) });
+    var meta = try s.resolveMeta(allocator, positionals[0], .{ .pocket = store.activePocket(allocator) });
     const id = meta.id;
-    for (parsed.positionals.items[1..]) |item| try items.append(allocator, item);
-    for (parsed.flags.items) |flag| {
-        if (std.mem.eql(u8, flag.name, "json")) {
-            json = true;
-        } else if (std.mem.eql(u8, flag.name, "preview")) {
-            preview = true;
-        } else if (std.mem.eql(u8, flag.name, "separator")) {
-            separator = flag.value.?;
-        } else if (std.mem.eql(u8, flag.name, "unset")) {
-            try unset.append(allocator, flag.value.?);
-        }
-    }
+    const items_slice = positionals[1..];
 
     if (unset.items.len > 0) {
-        if (items.items.len > 0) return error.InvalidArgument;
+        if (items_slice.len > 0) return error.InvalidArgument;
         for (unset.items) |key| {
             if (!display.writableAttrKey(key)) return error.ReadOnlyAttr;
             meta.unsetAttr(key);
@@ -1131,7 +986,7 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
 
     var has_write = false;
     var has_read = false;
-    for (items.items) |item| {
+    for (items_slice) |item| {
         if (std.mem.indexOfScalar(u8, item, '=') != null) {
             has_write = true;
         } else {
@@ -1140,7 +995,7 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     }
     if (has_write and has_read) return error.InvalidArgument;
     if (has_write) {
-        for (items.items) |pair| {
+        for (items_slice) |pair| {
             const pos = std.mem.indexOfScalar(u8, pair, '=') orelse return error.InvalidArgument;
             if (!display.writableAttrKey(pair[0..pos])) return error.ReadOnlyAttr;
             try meta.setAttr(allocator, pair[0..pos], pair[pos + 1 ..]);
@@ -1153,19 +1008,19 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     var stdout = std.Io.File.stdout().writerStreaming(runtime.process_io, &out_buf);
     const out = &stdout.interface;
     if (json) {
-        try display.printAttrJson(out, &meta, items.items, preview);
+        try display.printAttrJson(out, &meta, items_slice, preview);
         try stdout.flush();
         return 0;
     }
-    if (items.items.len == 1) {
-        const value = display.attrValue(&meta, items.items[0], preview) orelse return error.NotFound;
+    if (items_slice.len == 1) {
+        const value = display.attrValue(&meta, items_slice[0], preview) orelse return error.NotFound;
         try display.printEscapedDisplay(out, value);
         try out.writeByte('\n');
         try stdout.flush();
         return 0;
     }
-    if (items.items.len > 0) {
-        for (items.items) |key| {
+    if (items_slice.len > 0) {
+        for (items_slice) |key| {
             const value = display.attrValue(&meta, key, preview) orelse return error.NotFound;
             try out.print("{s}{s}", .{ key, separator });
             try display.printEscapedDisplay(out, value);
@@ -1189,12 +1044,9 @@ fn cmdAttr(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
     return 0;
 }
 
-fn cmdAttrs(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
-    var key: ?[]const u8 = null;
-    var count = false;
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, attrs_spec);
-    if (parsed.positionals.items.len == 1) key = parsed.positionals.items[0];
-    count = parsed.present("count");
+fn cmdAttrs(allocator: Allocator, command: *const cli.Command) !u8 {
+    const key: ?[]const u8 = if (command.positionals().len == 1) command.positionals()[0] else null;
+    const count = command.enabled("count");
     const items = try store.visibleList(allocator);
     var counts = std.StringHashMap(usize).init(allocator);
     if (items.items.len > 0) {
@@ -1278,28 +1130,19 @@ fn cmdLsFromOptions(allocator: Allocator, opts: *const LsCliOptions) !void {
     try stdout.flush();
 }
 
-fn cmdRm(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
-    var refs: std.ArrayList([]const u8) = .empty;
+fn cmdRm(allocator: Allocator, command: *const cli.Command) !u8 {
+    const refs_slice = command.positionals();
     var filters: std.ArrayList(AttrFilter) = .empty;
-    var before_ref: ?[]const u8 = null;
-    var after_ref: ?[]const u8 = null;
-    var force = false;
-    const parsed = try cli.parseCommand(allocator, runtime.stderrWriter(), raw_args, rm_spec);
-    for (parsed.positionals.items) |ref| try refs.append(allocator, ref);
-    for (parsed.flags.items) |flag| {
-        if (std.mem.eql(u8, flag.name, "after")) {
-            after_ref = flag.value.?;
-        } else if (std.mem.eql(u8, flag.name, "attr")) {
-            try appendFilter(allocator, &filters, flag.value.?);
-        } else if (std.mem.eql(u8, flag.name, "before")) {
-            before_ref = flag.value.?;
-        } else if (std.mem.eql(u8, flag.name, "force")) {
-            force = true;
-        }
-    }
+    var attr_it = command.getValues([]const u8, "attr");
+    while (attr_it.next()) |v| try appendFilter(allocator, &filters, v);
+
+    const before_ref = command.getValue([]const u8, "before");
+    const after_ref = command.getValue([]const u8, "after");
+    const force = command.enabled("force");
+
     if (before_ref != null and after_ref != null) return error.InvalidArgument;
     if (filters.items.len > 0) {
-        if (refs.items.len > 0 or before_ref != null or after_ref != null) return error.InvalidArgument;
+        if (refs_slice.len > 0 or before_ref != null or after_ref != null) return error.InvalidArgument;
         const items = try store.visibleList(allocator);
         var matched: std.ArrayList(Meta) = .empty;
         for (items.items) |meta| if (matchesFilters(&meta, filters.items)) try matched.append(allocator, meta);
@@ -1310,7 +1153,7 @@ fn cmdRm(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         return 0;
     }
     if (before_ref) |reference| {
-        if (refs.items.len > 0) return error.InvalidArgument;
+        if (refs_slice.len > 0) return error.InvalidArgument;
         const s = try store.Store.open(allocator, .{});
         const items = try s.query(allocator, .{
             .list = .{ .pocket = store.activePocket(allocator) },
@@ -1323,7 +1166,7 @@ fn cmdRm(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         return 0;
     }
     if (after_ref) |reference| {
-        if (refs.items.len > 0) return error.InvalidArgument;
+        if (refs_slice.len > 0) return error.InvalidArgument;
         const s = try store.Store.open(allocator, .{});
         const items = try s.query(allocator, .{
             .list = .{ .pocket = store.activePocket(allocator) },
@@ -1335,14 +1178,14 @@ fn cmdRm(allocator: Allocator, raw_args: []const [:0]const u8) !u8 {
         try store.removeIds(allocator, to_remove.items);
         return 0;
     }
-    if (refs.items.len == 0) return error.InvalidArgument;
-    if (refs.items.len == 1) {
-        try store.removeId(allocator, try store.resolve(allocator, refs.items[0]));
+    if (refs_slice.len == 0) return error.InvalidArgument;
+    if (refs_slice.len == 1) {
+        try store.removeId(allocator, try store.resolve(allocator, refs_slice[0]));
         return 0;
     }
     var remaining = try store.visibleList(allocator);
     var to_remove: std.ArrayList([]const u8) = .empty;
-    for (refs.items) |r| {
+    for (refs_slice) |r| {
         const idx = try store.resolveInItemsIndex(allocator, remaining.items, r);
         try to_remove.append(allocator, remaining.items[idx].id);
         _ = remaining.orderedRemove(idx);

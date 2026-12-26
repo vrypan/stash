@@ -7,7 +7,7 @@ A fast, minimal CLI tool for saving command output and files for later use—bui
 ```sh
 # Stash piped output, a file, or tap the middle of a pipeline
 echo "hello world" | stash
-stash build.zig
+stash push build.zig
 find src -type f | stash | wc -l
 
 # Inspect, read, tag, and search

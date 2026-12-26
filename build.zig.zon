@@ -1,7 +1,12 @@
 .{
     .name = .stash,
     .version = "0.11.0",
-    .dependencies = .{},
+    .dependencies = .{
+        .zecli = .{
+            .url = "git+https://github.com/vrypan/zecli.git#c64744a82b9481983de2caf1c5e8a168d9ec7562",
+            .hash = "zecli-0.6.0-j151k8qBBABZFclvToglDn1Ij3X_aOBRZb_qY8-pKcFu",
+        },
+    },
     .minimum_zig_version = "0.17.0",
     .paths = .{
         "build.zig",

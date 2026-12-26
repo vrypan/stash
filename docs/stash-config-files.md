@@ -3,7 +3,7 @@
 Use `stash` to snapshot config files before editing them instead of creating `.bak` files:
 
 ```bash
-stash nginx.conf
+stash push nginx.conf
 ```
 
 This saves the file's contents and records `filename=nginx.conf`. Run it again
