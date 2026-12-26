@@ -4,7 +4,7 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    const version = packageVersion(b);
+    const version = @import("build.zig.zon").version;
     const build_options = b.addOptions();
     build_options.addOption([]const u8, "version", version);
 
@@ -62,9 +62,7 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run the Zig stash binary");
     run_step.dependOn(&run_cmd.step);
 
@@ -102,26 +100,4 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_cli_test.step);
     test_step.dependOn(&run_stash_test.step);
     test_step.dependOn(&run_cmd_test.step);
-}
-
-fn packageVersion(b: *std.Build) []const u8 {
-    const Manifest = struct {
-        version: []const u8,
-    };
-    const source = b.build_root.handle.readFileAllocOptions(
-        b.graph.io,
-        "build.zig.zon",
-        b.allocator,
-        .limited(64 * 1024),
-        .of(u8),
-        0,
-    ) catch @panic("failed to read build.zig.zon");
-    const manifest = std.zon.parse.fromSliceAlloc(
-        Manifest,
-        b.allocator,
-        source,
-        null,
-        .{ .ignore_unknown_fields = true },
-    ) catch @panic("failed to parse build.zig.zon");
-    return manifest.version;
 }

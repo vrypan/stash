@@ -13,7 +13,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     env:
       PACKAGE_NAME: stash
-      ZIG_VERSION: 0.16.0
+      ZIG_VERSION: 0.17.1
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -86,13 +86,20 @@ pub const FileWriter = struct {
     }
 
     pub fn print(self: FileWriter, comptime fmt: []const u8, args: anytype) !void {
-        var sfb = std.heap.stackFallback(4096, std.heap.page_allocator);
-        const ally = sfb.get();
-        const data = try std.fmt.allocPrint(ally, fmt, args);
-        defer ally.free(data);
-        try self.writeAll(data);
+        try printTo(self, fmt, args);
     }
 };
+
+pub fn printTo(writer: anytype, comptime fmt: []const u8, args: anytype) !void {
+    var buffer: [4096]u8 = undefined;
+    const data = std.fmt.bufPrint(&buffer, fmt, args) catch {
+        const allocator = std.heap.page_allocator;
+        const large = try std.fmt.allocPrint(allocator, fmt, args);
+        defer allocator.free(large);
+        return writer.writeAll(large);
+    };
+    try writer.writeAll(data);
+}
 
 pub fn stdoutWriter() FileWriter {
     return .{ .file = .stdout() };
@@ -124,4 +131,14 @@ pub fn fileRead(file: std.Io.File, buf: []u8) !usize {
         error.EndOfStream => 0,
         else => |e| return e,
     };
+}
+
+test "printTo preserves output at and beyond the stack buffer size" {
+    var buffer: [4097]u8 = undefined;
+    const input: [buffer.len]u8 = @splat('x');
+    for ([_]usize{ 4096, 4097 }) |len| {
+        var writer = std.Io.Writer.fixed(&buffer);
+        try printTo(&writer, "{s}", .{input[0..len]});
+        try std.testing.expectEqualStrings(input[0..len], writer.buffered());
+    }
 }

@@ -93,7 +93,7 @@ zig build -Doptimize=ReleaseSmall
 cp zig-out/bin/stash /usr/local/bin/stash
 ```
 
-Requires Zig 0.16.0 or newer.
+Requires Zig 0.17.0 or newer.
 
 ### Pre-built binaries
 

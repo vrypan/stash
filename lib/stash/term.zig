@@ -95,11 +95,7 @@ pub const Output = struct {
     }
 
     pub fn print(self: *Output, comptime fmt: []const u8, args: anytype) !void {
-        var sfb = std.heap.stackFallback(4096, std.heap.page_allocator);
-        const ally = sfb.get();
-        const data = try std.fmt.allocPrint(ally, fmt, args);
-        defer ally.free(data);
-        try self.writeAll(data);
+        try runtime.printTo(self, fmt, args);
     }
 };
 
