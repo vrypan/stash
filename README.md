@@ -121,6 +121,32 @@ To clone this repository on Radicle, simply run:
 rad clone rad://z85T45pTjMh8gfQ8PPbTuNem8mPC
 ```
 
+## Performance benchmarks
+
+Run `make bench` with Zig and Python 3.8+ to benchmark the `ReleaseSmall` CLI.
+The suite creates temporary stores, ignores your `STASH_DIR` and `STASH_POCKET`,
+and removes the fixtures when it finishes.
+
+By default, the suite seeds 1,000 entries and reports median, minimum, and
+maximum wall time for 15 runs after one warm-up per case. Each sample includes
+process startup and sends stdout to the null device. Setup and verification
+are outside the timer.
+
+- Compare the first 20 entries with full listings in long and JSON formats.
+- Measure attribute lookup and the first long listing after an attribute
+  update invalidates the list cache. The update itself is untimed.
+- Read a 10 MiB entry and push a short message into a fresh store.
+
+For a quick check or to save raw samples for comparison, run:
+
+```sh
+make bench BENCH_ARGS="--entries 100 --runs 3"
+make -s bench BENCH_ARGS="--json" > baseline.json
+```
+
+Use the same machine, build mode, and entry count for comparisons.
+To measure an existing build, run `python3 benchmarks/cli.py --binary PATH`.
+
 ## ~{@
 
 In case you wonder, `~{@` is an ASCII-art acorn

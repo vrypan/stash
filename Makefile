@@ -1,7 +1,7 @@
 ZIG     := zig
 PREFIX  ?= /usr/local
 
-.PHONY: build release check test clean install size help
+.PHONY: build release check test bench clean install size help
 
 ## build       Build stash (debug)
 build:
@@ -18,6 +18,10 @@ check:
 ## test        Run unit tests
 test:
 	$(ZIG) build test
+
+## bench       Benchmark the release CLI (requires Python 3.8+)
+bench: release
+	python3 benchmarks/cli.py $(BENCH_ARGS)
 
 ## clean       Remove Zig build artifacts
 clean:
