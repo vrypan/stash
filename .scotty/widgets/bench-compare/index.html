@@ -3,22 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stash Benchmark Comparison</title>
+<title>Stash Benchmark Charts</title>
 <style>
   :root {
     --bg: #0f1117;
     --surface: #171a23;
     --surface-2: #1e2230;
     --border: rgba(255, 255, 255, 0.09);
+    --grid: rgba(255, 255, 255, 0.07);
     --text: #e6e9f2;
     --muted: #8f96aa;
-    --baseline: #64748b;
-    --optimized: #22c55e;
-    --optimized-soft: rgba(34, 197, 94, 0.16);
-    --accent: #38bdf8;
+    --line: #22c55e;
+    --line-rss: #38bdf8;
+    --good: #22c55e;
+    --good-soft: rgba(34, 197, 94, 0.16);
     --warn: #f59e0b;
-    --rss-base: #a78bfa;
-    --rss-opt: #38bdf8;
+    --warn-soft: rgba(245, 158, 11, 0.16);
+    --accent: #38bdf8;
     --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
@@ -28,24 +29,25 @@
       --surface: #ffffff;
       --surface-2: #f1f5f9;
       --border: rgba(15, 23, 42, 0.1);
+      --grid: rgba(15, 23, 42, 0.08);
       --text: #0f172a;
       --muted: #64748b;
-      --baseline: #94a3b8;
-      --optimized: #16a34a;
-      --optimized-soft: rgba(22, 163, 74, 0.12);
+      --line: #16a34a;
+      --line-rss: #0284c7;
+      --good: #16a34a;
+      --good-soft: rgba(22, 163, 74, 0.12);
       --accent: #0284c7;
-      --warn: #d97706;
     }
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 20px;
+    padding: 18px 20px;
     background: var(--bg);
     color: var(--text);
     font-family: var(--font-sans);
     font-size: 13px;
-    line-height: 1.45;
+    line-height: 1.4;
   }
   .header {
     display: flex;
@@ -53,52 +55,26 @@
     align-items: flex-end;
     gap: 12px;
     flex-wrap: wrap;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
   }
-  .title {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
+  .title { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+  .subtitle { color: var(--muted); font-size: 12px; font-family: var(--font-mono); margin-top: 2px; }
+  .commits {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
   }
-  .subtitle {
-    color: var(--muted);
-    font-size: 12px;
-    font-family: var(--font-mono);
-    margin-top: 2px;
-  }
-  .kpis {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px;
-    margin-bottom: 16px;
-  }
-  .kpi {
+  .commit-pill {
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 12px 14px;
-  }
-  .kpi-label {
+    border-radius: 7px;
+    padding: 4px 8px;
     font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    font-family: var(--font-mono);
     color: var(--muted);
   }
-  .kpi-val {
-    font-size: 22px;
-    font-weight: 700;
-    font-family: var(--font-mono);
-    margin-top: 4px;
-    color: var(--optimized);
-  }
-  .kpi-val.accent { color: var(--accent); }
-  .kpi-sub {
-    font-size: 11px;
-    color: var(--muted);
-    margin-top: 2px;
-    font-family: var(--font-mono);
-  }
+  .commit-pill strong { color: var(--accent); margin-right: 4px; }
   .controls {
     display: flex;
     justify-content: space-between;
@@ -107,11 +83,7 @@
     flex-wrap: wrap;
     margin-bottom: 14px;
   }
-  .tabs {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
   .btn {
     background: var(--surface);
     color: var(--muted);
@@ -120,140 +92,92 @@
     padding: 5px 10px;
     font-size: 12px;
     cursor: pointer;
-    transition: all 0.12s ease;
   }
   .btn:hover { color: var(--text); border-color: var(--accent); }
-  .btn.active {
-    background: var(--accent);
-    color: #fff;
-    border-color: var(--accent);
-    font-weight: 600;
+  .btn.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+    gap: 12px;
   }
-  select {
-    background: var(--surface);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    padding: 5px 8px;
-    font-size: 12px;
-  }
-  .legend {
-    display: flex;
-    gap: 14px;
-    font-size: 12px;
-    color: var(--muted);
-    margin-bottom: 10px;
-  }
-  .legend-item { display: flex; align-items: center; gap: 6px; }
-  .swatch { width: 10px; height: 10px; border-radius: 3px; }
   .card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
-    overflow: hidden;
+    padding: 12px 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
-  .row {
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border);
-    cursor: pointer;
-    transition: background 0.12s ease;
-  }
-  .row:last-child { border-bottom: none; }
-  .row:hover { background: var(--surface-2); }
-  .row-top {
+  .card-head {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 6px;
+    align-items: baseline;
+    gap: 8px;
   }
   .cmd-name {
     font-family: var(--font-mono);
-    font-weight: 600;
+    font-weight: 700;
     font-size: 12.5px;
+    color: var(--text);
   }
-  .metrics {
+  .card-meta {
     display: flex;
     align-items: center;
-    gap: 10px;
-    font-family: var(--font-mono);
-    font-size: 12px;
-  }
-  .val-base { color: var(--muted); }
-  .val-opt { color: var(--text); font-weight: 600; }
-  .badge {
-    padding: 2px 7px;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 700;
-    background: var(--optimized-soft);
-    color: var(--optimized);
-    min-width: 54px;
-    text-align: center;
-  }
-  .badge.flat {
-    background: rgba(148, 163, 184, 0.15);
-    color: var(--muted);
-  }
-  .bars {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .bar-track {
-    height: 7px;
-    background: var(--surface-2);
-    border-radius: 4px;
-    overflow: hidden;
-  }
-  .bar-fill {
-    height: 100%;
-    border-radius: 4px;
-    transition: width 0.25s ease;
-  }
-  .bar-base { background: var(--baseline); opacity: 0.7; }
-  .bar-opt { background: var(--optimized); }
-  .bar-rss-base { background: var(--rss-base); opacity: 0.7; }
-  .bar-rss-opt { background: var(--rss-opt); }
-  .detail {
-    display: none;
-    margin-top: 10px;
-    padding-top: 8px;
-    border-top: 1px dashed var(--border);
+    gap: 8px;
     font-family: var(--font-mono);
     font-size: 11.5px;
     color: var(--muted);
   }
-  .row.expanded .detail { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .spark {
-    display: flex;
-    align-items: flex-end;
-    gap: 2px;
-    height: 24px;
-    margin-top: 4px;
-  }
-  .spark span {
-    flex: 1;
-    border-radius: 2px 2px 0 0;
-    min-height: 2px;
-  }
-  .footer {
-    margin-top: 12px;
+  .card-meta .now { color: var(--text); font-weight: 600; }
+  .badge {
+    padding: 1px 7px;
+    border-radius: 999px;
     font-size: 11px;
-    color: var(--muted);
-    font-family: var(--font-mono);
-    display: flex;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
+    font-weight: 700;
+    background: var(--good-soft);
+    color: var(--good);
   }
+  .badge.flat { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); }
+  .chart-wrap { position: relative; width: 100%; }
+  svg.chart { width: 100%; height: 148px; display: block; overflow: visible; }
+  .axis-label {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    fill: var(--muted);
+  }
+  .val-label {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    fill: var(--text);
+  }
+  .pt { cursor: pointer; transition: r 0.1s ease; }
+  .pt:hover { r: 5.5; }
+  .tooltip {
+    position: fixed;
+    pointer-events: none;
+    background: var(--surface-2);
+    border: 1px solid var(--accent);
+    border-radius: 7px;
+    padding: 6px 9px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    display: none;
+    z-index: 100;
+    max-width: 260px;
+  }
+  .tooltip .t-sub { color: var(--muted); font-size: 10px; margin-top: 2px; }
 </style>
 </head>
 <body>
   <div class="header">
     <div>
-      <h1 class="title">~{@ stash — Benchmark Comparison</h1>
-      <div class="subtitle">baseline.json vs latest.json · 1,000 entries · 15 runs · ReleaseSmall (310K) · macOS arm64</div>
+      <h1 class="title">~{@ stash — Benchmark Charts Over Time</h1>
+      <div class="subtitle">1,000 entries · 15 runs · ReleaseSmall · macOS arm64</div>
     </div>
     <div class="tabs" id="metric-tabs">
       <button class="btn active" data-metric="latency">Latency (ms)</button>
@@ -261,7 +185,7 @@
     </div>
   </div>
 
-  <div class="kpis" id="kpis"></div>
+  <div class="commits" id="commits"></div>
 
   <div class="controls">
     <div class="tabs" id="cat-tabs">
@@ -270,173 +194,161 @@
       <button class="btn" data-cat="grep">Grep</button>
       <button class="btn" data-cat="io">I/O</button>
     </div>
-    <div>
-      <label for="sort-select" style="color:var(--muted);margin-right:6px;">Sort:</label>
-      <select id="sort-select">
-        <option value="order">Suite order</option>
-        <option value="speedup">Biggest speedup</option>
-        <option value="baseline">Slowest baseline</option>
-        <option value="latest">Slowest latest</option>
-      </select>
+    <div class="tabs" id="scale-tabs">
+      <button class="btn active" data-scale="zero">Y from 0</button>
+      <button class="btn" data-scale="fit">Zoom Y</button>
     </div>
   </div>
 
-  <div class="legend" id="legend"></div>
-  <div class="card" id="rows"></div>
-
-  <div class="footer">
-    <span>Click any row to inspect min/max and 15-run sample distribution</span>
-    <span>Saved: benchmarks/baseline.json &amp; benchmarks/latest.json</span>
-  </div>
+  <div class="grid" id="grid"></div>
+  <div class="tooltip" id="tooltip"></div>
 
 <script>
-const DATA = [
-  {"name": "ls -l -n 20", "cat": "list", "base_ms": 2.241958, "opt_ms": 2.288458, "base_s": [2.421, 1.935, 2.402, 2.387, 2.289, 2.242, 2.203, 2.343, 2.056, 2.139, 2.134, 2.326, 2.101, 2.069, 2.326], "opt_s": [2.55, 2.386, 2.203, 2.362, 2.288, 2.238, 2.13, 2.161, 2.195, 2.352, 2.353, 2.28, 2.476, 2.165, 2.385]},
-  {"name": "ls -l", "cat": "list", "base_ms": 3.003833, "opt_ms": 2.593166, "base_s": [2.916, 2.889, 3.004, 2.92, 3.271, 3.189, 3.002, 3.049, 2.968, 3.053, 3.125, 3.054, 3.085, 2.92, 2.827], "opt_s": [2.426, 2.591, 2.616, 2.497, 2.502, 2.471, 2.438, 2.469, 2.593, 2.873, 2.823, 2.72, 2.621, 2.612, 2.622]},
-  {"name": "ls --json -n 20", "cat": "list", "base_ms": 2.2205, "opt_ms": 2.583917, "base_s": [1.874, 2.138, 2.1, 2.736, 2.5, 2.131, 2.22, 2.516, 2.47, 2.621, 2.144, 2.211, 2.125, 2.405, 2.261], "opt_s": [2.321, 2.584, 2.584, 2.292, 2.186, 2.311, 2.526, 2.435, 2.494, 3.461, 2.882, 3.13, 2.829, 2.759, 2.819]},
-  {"name": "ls --json", "cat": "list", "base_ms": 2.953167, "opt_ms": 3.5605, "base_s": [3.039, 2.97, 2.922, 3.311, 2.978, 2.838, 3.014, 2.876, 2.891, 3.005, 3.009, 2.892, 2.95, 2.953, 2.851], "opt_s": [3.857, 3.662, 3.578, 3.368, 3.6, 3.796, 3.443, 3.541, 3.561, 3.606, 3.399, 3.482, 3.586, 3.411, 3.497]},
-  {"name": "attr @1 --preview", "cat": "list", "base_ms": 2.15725, "opt_ms": 2.755709, "base_s": [2.184, 2.176, 2.101, 2.125, 2.187, 2.104, 2.188, 2.238, 2.121, 2.108, 2.14, 2.226, 2.052, 2.157, 2.163], "opt_s": [2.756, 2.936, 2.845, 2.613, 2.93, 2.484, 2.81, 2.955, 2.422, 2.551, 2.577, 2.674, 3.119, 3.004, 2.686]},
-  {"name": "ls -l after attr update", "cat": "list", "base_ms": 15.79775, "opt_ms": 3.869875, "base_s": [16.922, 15.57, 15.749, 15.329, 15.725, 15.864, 15.519, 15.885, 16.023, 15.252, 16.096, 15.798, 16.14, 15.742, 15.917], "opt_s": [3.363, 3.142, 3.821, 5.082, 4.4, 5.151, 8.204, 6.422, 6.44, 3.87, 3.656, 3.977, 3.794, 3.317, 3.225]},
-  {"name": "cat @1 (10 MiB)", "cat": "io", "base_ms": 3.312208, "opt_ms": 3.728292, "base_s": [3.517, 3.218, 3.724, 3.01, 3.011, 3.312, 3.276, 3.177, 3.536, 3.444, 3.197, 3.407, 3.645, 3.632, 3.169], "opt_s": [4.186, 4.521, 4.046, 4.685, 3.782, 3.89, 3.643, 3.96, 3.728, 3.643, 3.64, 3.648, 3.429, 3.605, 3.61]},
-  {"name": "push (empty store)", "cat": "io", "base_ms": 2.529208, "opt_ms": 3.918208, "base_s": [2.476, 2.474, 2.584, 2.49, 2.463, 2.55, 2.569, 2.633, 2.542, 2.556, 2.552, 2.501, 2.369, 2.443, 2.529], "opt_s": [3.047, 3.976, 4.297, 3.872, 3.918, 3.776, 3.966, 3.486, 3.805, 3.903, 4.888, 5.393, 5.153, 4.024, 3.886]},
-  {"name": "grep (no matches)", "cat": "grep", "base_ms": 24.149875, "opt_ms": 12.368792, "base_s": [23.562, 23.075, 23.074, 24.601, 24.05, 24.737, 24.575, 24.48, 24.15, 23.16, 24.077, 23.883, 26.332, 25.853, 32.191], "opt_s": [11.667, 11.312, 11.084, 11.146, 11.133, 12.369, 12.964, 13.01, 14.325, 14.964, 13.761, 12.833, 12.273, 12.159, 12.785], "base_rss": 2.640625, "opt_rss": 2.078125},
-  {"name": "grep (rare)", "cat": "grep", "base_ms": 26.001333, "opt_ms": 11.316208, "base_s": [59.391, 29.009, 24.913, 29.472, 25.138, 26.001, 26.576, 26.494, 26.994, 24.274, 28.697, 25.968, 23.562, 24.223, 25.137], "opt_s": [11.353, 11.513, 11.316, 11.538, 11.558, 11.395, 11.735, 11.23, 11.433, 11.287, 11.135, 11.097, 11.283, 10.843, 10.899], "base_rss": 2.625, "opt_rss": 2.078125},
-  {"name": "grep (frequent)", "cat": "grep", "base_ms": 26.744792, "opt_ms": 10.951708, "base_s": [25.827, 26.556, 26.834, 26.276, 28.003, 26.148, 26.913, 27.081, 26.143, 26.536, 27.679, 26.837, 26.745, 26.264, 26.783], "opt_s": [10.742, 10.851, 11.369, 10.983, 10.827, 11.148, 11.079, 11.315, 10.881, 10.86, 10.954, 11.027, 10.952, 10.886, 9.034], "base_rss": 2.625, "opt_rss": 2.265625},
-  {"name": "grep --json", "cat": "grep", "base_ms": 75.541583, "opt_ms": 10.616208, "base_s": [77.379, 74.979, 74.914, 75.886, 80.9, 75.11, 75.469, 74.523, 75.542, 75.055, 76.267, 75.051, 77.001, 76.877, 76.028], "opt_s": [10.359, 10.534, 10.616, 10.535, 10.743, 10.653, 10.497, 10.171, 9.995, 11.07, 10.225, 10.742, 11.036, 10.642, 11.353], "base_rss": 2.625, "opt_rss": 2.34375},
-  {"name": "grep -i", "cat": "grep", "base_ms": 26.691375, "opt_ms": 10.958125, "base_s": [26.973, 26.056, 26.267, 31.75, 28.353, 25.767, 25.837, 28.669, 29.913, 42.371, 26.373, 26.681, 26.691, 26.533, 26.85], "opt_s": [13.241, 12.654, 11.362, 11.104, 11.307, 10.613, 10.661, 10.711, 10.988, 10.55, 10.837, 10.958, 10.62, 10.435, 11.101], "base_rss": 2.625, "opt_rss": 2.265625},
-  {"name": "grep (10 MiB)", "cat": "grep", "base_ms": 26.324167, "opt_ms": 4.678833, "base_s": [26.808, 28.591, 27.178, 31.322, 26.736, 26.708, 26.324, 26.15, 26.161, 26.87, 26.066, 26.004, 26.115, 26.119, 25.594], "opt_s": [4.818, 4.638, 4.658, 4.644, 4.745, 4.827, 5.105, 4.75, 4.59, 4.432, 4.477, 4.997, 4.726, 4.679, 4.652], "base_rss": 1.703125, "opt_rss": 1.65625}
-];
+const HISTORY = [{"commit": "v0.11.0", "label": "Released 0.11.0 (Homebrew)", "results": {"ls -l -n 20": {"median_ms": 2.617}, "ls -l": {"median_ms": 5.914}, "ls --json -n 20": {"median_ms": 6.393}, "ls --json": {"median_ms": 154.158}, "attr @1 --preview": {"median_ms": 2.71}, "ls -l after attr update": {"median_ms": 41.25}, "cat @1 (10 MiB)": {"median_ms": 3.329}, "push (empty store)": {"median_ms": 2.986}, "grep (no matches)": {"median_ms": 25.219, "median_peak_mib": 2.766}, "grep (rare)": {"median_ms": 26.608, "median_peak_mib": 2.75}, "grep (frequent)": {"median_ms": 29.131, "median_peak_mib": 2.75}, "grep --json": {"median_ms": 79.025, "median_peak_mib": 2.75}, "grep -i": {"median_ms": 27.377, "median_peak_mib": 2.75}, "grep (10 MiB)": {"median_ms": 18.194, "median_peak_mib": 1.688}}}, {"commit": "4338867", "label": "Initial baseline", "results": {"ls -l -n 20": {"median_ms": 2.242}, "ls -l": {"median_ms": 3.004}, "ls --json -n 20": {"median_ms": 2.22}, "ls --json": {"median_ms": 2.953}, "attr @1 --preview": {"median_ms": 2.157}, "ls -l after attr update": {"median_ms": 15.798}, "cat @1 (10 MiB)": {"median_ms": 3.312}, "push (empty store)": {"median_ms": 2.529}, "grep (no matches)": {"median_ms": 24.15, "median_peak_mib": 2.641}, "grep (rare)": {"median_ms": 26.001, "median_peak_mib": 2.625}, "grep (frequent)": {"median_ms": 26.745, "median_peak_mib": 2.625}, "grep --json": {"median_ms": 75.542, "median_peak_mib": 2.625}, "grep -i": {"median_ms": 26.691, "median_peak_mib": 2.625}, "grep (10 MiB)": {"median_ms": 26.324, "median_peak_mib": 1.703}}}, {"commit": "f57e97d", "label": "SIMD grep, incremental cache & display", "results": {"ls -l -n 20": {"median_ms": 2.153}, "ls -l": {"median_ms": 2.494}, "ls --json -n 20": {"median_ms": 2.3}, "ls --json": {"median_ms": 2.86}, "attr @1 --preview": {"median_ms": 2.168}, "ls -l after attr update": {"median_ms": 2.519}, "cat @1 (10 MiB)": {"median_ms": 2.707}, "push (empty store)": {"median_ms": 2.727}, "grep (no matches)": {"median_ms": 13.637, "median_peak_mib": 1.984}, "grep (rare)": {"median_ms": 12.851, "median_peak_mib": 1.969}, "grep (frequent)": {"median_ms": 12.769, "median_peak_mib": 1.969}, "grep --json": {"median_ms": 15.134, "median_peak_mib": 1.969}, "grep -i": {"median_ms": 12.974, "median_peak_mib": 1.969}, "grep (10 MiB)": {"median_ms": 3.627, "median_peak_mib": 1.703}}}, {"commit": "900e1fd", "label": "Parallel grep & v3 flat cache", "results": {"ls -l -n 20": {"median_ms": 2.288}, "ls -l": {"median_ms": 2.593}, "ls --json -n 20": {"median_ms": 2.584}, "ls --json": {"median_ms": 3.561}, "attr @1 --preview": {"median_ms": 2.756}, "ls -l after attr update": {"median_ms": 3.87}, "cat @1 (10 MiB)": {"median_ms": 3.728}, "push (empty store)": {"median_ms": 3.918}, "grep (no matches)": {"median_ms": 12.369, "median_peak_mib": 2.078}, "grep (rare)": {"median_ms": 11.316, "median_peak_mib": 2.078}, "grep (frequent)": {"median_ms": 10.952, "median_peak_mib": 2.266}, "grep --json": {"median_ms": 10.616, "median_peak_mib": 2.344}, "grep -i": {"median_ms": 10.958, "median_peak_mib": 2.266}, "grep (10 MiB)": {"median_ms": 4.679, "median_peak_mib": 1.656}}}, {"commit": "8783e5d", "label": "Zero-copy file push & cleanups", "results": {"ls -l -n 20": {"median_ms": 2.499}, "ls -l": {"median_ms": 2.708}, "ls --json -n 20": {"median_ms": 2.494}, "ls --json": {"median_ms": 3.449}, "attr @1 --preview": {"median_ms": 2.386}, "ls -l after attr update": {"median_ms": 2.731}, "cat @1 (10 MiB)": {"median_ms": 3.122}, "push (empty store)": {"median_ms": 2.727}, "grep (no matches)": {"median_ms": 10.243, "median_peak_mib": 2.078}, "grep (rare)": {"median_ms": 10.13, "median_peak_mib": 2.078}, "grep (frequent)": {"median_ms": 10.398, "median_peak_mib": 2.266}, "grep --json": {"median_ms": 9.741, "median_peak_mib": 2.328}, "grep -i": {"median_ms": 10.312, "median_peak_mib": 2.266}, "grep (10 MiB)": {"median_ms": 3.85, "median_peak_mib": 1.656}}}, {"commit": "working", "label": "Binary search & delta cache", "results": {"ls -l -n 20": {"median_ms": 2.364}, "ls -l": {"median_ms": 2.651}, "ls --json -n 20": {"median_ms": 2.668}, "ls --json": {"median_ms": 3.545}, "attr @1 --preview": {"median_ms": 2.86}, "ls -l after attr update": {"median_ms": 3.026}, "cat @1 (10 MiB)": {"median_ms": 3.808}, "push (empty store)": {"median_ms": 3.078}, "grep (no matches)": {"median_ms": 10.685, "median_peak_mib": 2.266}, "grep (rare)": {"median_ms": 11.308, "median_peak_mib": 2.281}, "grep (frequent)": {"median_ms": 11.055, "median_peak_mib": 2.453}, "grep --json": {"median_ms": 10.804, "median_peak_mib": 2.516}, "grep -i": {"median_ms": 10.802, "median_peak_mib": 2.453}, "grep (10 MiB)": {"median_ms": 4.54, "median_peak_mib": 1.688}}}];
+const CATS = {
+  "ls -l -n 20": "list", "ls -l": "list", "ls --json -n 20": "list", "ls --json": "list",
+  "attr @1 --preview": "list", "ls -l after attr update": "list",
+  "cat @1 (10 MiB)": "io", "push (empty store)": "io",
+  "grep (no matches)": "grep", "grep (rare)": "grep", "grep (frequent)": "grep",
+  "grep --json": "grep", "grep -i": "grep", "grep (10 MiB)": "grep"
+};
 
 let metric = "latency";
 let cat = "all";
-let sort = "order";
-const expanded = new Set();
+let scale = "zero";
 
-function renderKpis() {
-  const best = DATA.reduce((a, b) => (b.base_ms / b.opt_ms > a.base_ms / a.opt_ms ? b : a));
-  const cache = DATA.find(d => d.name === "ls -l after attr update");
-  const geomean = Math.exp(DATA.reduce((s, d) => s + Math.log(d.base_ms / d.opt_ms), 0) / DATA.length);
-  const rssItems = DATA.filter(d => d.base_rss && d.base_rss > d.opt_rss);
-  const avgRssDrop = rssItems.reduce((s, d) => s + (1 - d.opt_rss / d.base_rss), 0) / rssItems.length * 100;
+const tooltip = document.getElementById("tooltip");
 
-  document.getElementById("kpis").innerHTML = `
-    <div class="kpi">
-      <div class="kpi-label">Peak Speedup</div>
-      <div class="kpi-val">${(best.base_ms / best.opt_ms).toFixed(2)}×</div>
-      <div class="kpi-sub">${best.name} (${best.base_ms.toFixed(1)} → ${best.opt_ms.toFixed(1)} ms)</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Post-Mutation List</div>
-      <div class="kpi-val">${(cache.base_ms / cache.opt_ms).toFixed(2)}×</div>
-      <div class="kpi-sub">${cache.base_ms.toFixed(1)} → ${cache.opt_ms.toFixed(2)} ms</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Multi-Entry Grep RSS</div>
-      <div class="kpi-val accent">-${avgRssDrop.toFixed(1)}%</div>
-      <div class="kpi-sub">2.63 → 1.97 MiB median</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Suite Geo-Mean</div>
-      <div class="kpi-val">${geomean.toFixed(2)}×</div>
-      <div class="kpi-sub">across all 14 cases</div>
-    </div>
+function renderCommits() {
+  document.getElementById("commits").innerHTML = HISTORY.map(h =>
+    `<span class="commit-pill"><strong>${h.commit}</strong>${h.label}</span>`
+  ).join("");
+}
+
+function buildChartSvg(name, values, unit, colorVar, gradId) {
+  const W = 340, H = 148;
+  const padL = 38, padR = 18, padT = 20, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const rawMin = Math.min(...values);
+  const rawMax = Math.max(...values);
+  let yMin = scale === "zero" ? 0 : Math.max(0, rawMin - (rawMax - rawMin) * 0.25);
+  let yMax = rawMax + (rawMax - yMin) * 0.15;
+  if (yMax <= yMin) { yMax = yMin + 1; }
+
+  const xOf = i => values.length === 1 ? padL + plotW / 2 : padL + (i / (values.length - 1)) * plotW;
+  const yOf = v => padT + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+  const pts = values.map((v, i) => ({ x: xOf(i), y: yOf(v), v, i }));
+  const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaD = `${lineD} L${pts[pts.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${pts[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+
+  const yTicks = [yMin, (yMin + yMax) / 2, yMax];
+  const gridLines = yTicks.map(t => {
+    const y = yOf(t).toFixed(1);
+    return `
+      <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--grid)" stroke-width="1"/>
+      <text x="${padL - 6}" y="${Number(y) + 3}" text-anchor="end" class="axis-label">${t < 10 ? t.toFixed(1) : Math.round(t)}</text>
+    `;
+  }).join("");
+
+  const xLabels = HISTORY.map((h, i) =>
+    `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="middle" class="axis-label">${h.commit}</text>`
+  ).join("");
+
+  const dots = pts.map(p => {
+    const h = HISTORY[p.i];
+    const base = values[0];
+    const ratio = base / p.v;
+    const labelY = Math.max(11, p.y - 8);
+    return `
+      <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" class="val-label">${p.v.toFixed(p.v < 10 ? 2 : 1)}</text>
+      <circle class="pt" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.8"
+        fill="var(--surface)" stroke="var(${colorVar})" stroke-width="2"
+        data-cmd="${name}" data-sha="${h.commit}" data-label="${h.label}"
+        data-val="${p.v.toFixed(3)} ${unit}" data-ratio="${ratio.toFixed(2)}× vs ${HISTORY[0].commit}"/>
+    `;
+  }).join("");
+
+  return `
+    <svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+      <defs>
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(${colorVar})" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="var(${colorVar})" stop-opacity="0.01"/>
+        </linearGradient>
+      </defs>
+      ${gridLines}
+      <path d="${areaD}" fill="url(#${gradId})"/>
+      <path d="${lineD}" fill="none" stroke="var(${colorVar})" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+      ${xLabels}
+      ${dots}
+    </svg>
   `;
 }
 
-function renderLegend() {
-  const el = document.getElementById("legend");
-  if (metric === "latency") {
-    el.innerHTML = `
-      <div class="legend-item"><span class="swatch" style="background:var(--baseline)"></span>Baseline median (ms)</div>
-      <div class="legend-item"><span class="swatch" style="background:var(--optimized)"></span>Optimized median (ms)</div>
-    `;
-  } else {
-    el.innerHTML = `
-      <div class="legend-item"><span class="swatch" style="background:var(--rss-base)"></span>Baseline peak RSS (MiB)</div>
-      <div class="legend-item"><span class="swatch" style="background:var(--rss-opt)"></span>Optimized peak RSS (MiB)</div>
-    `;
-  }
-}
-
-function sparkHtml(samples, maxVal, color) {
-  return `<div class="spark">${samples.map(v =>
-    `<span style="height:${Math.max(8, (v / maxVal) * 100)}%;background:${color};opacity:0.85" title="${v.toFixed(3)} ms"></span>`
-  ).join("")}</div>`;
-}
-
-function renderRows() {
-  let items = DATA.filter(d => {
-    if (metric === "memory" && !d.base_rss) return false;
-    return cat === "all" || d.cat === cat;
+function renderGrid() {
+  const isLat = metric === "latency";
+  const unit = isLat ? "ms" : "MiB";
+  const colorVar = isLat ? "--line" : "--line-rss";
+  const names = Object.keys(HISTORY[0].results).filter(n => {
+    if (!isLat && !HISTORY[0].results[n].median_peak_mib) return false;
+    return cat === "all" || CATS[n] === cat;
   });
 
-  if (sort === "speedup") {
-    items = [...items].sort((a, b) => {
-      const ra = metric === "latency" ? a.base_ms / a.opt_ms : a.base_rss / a.opt_rss;
-      const rb = metric === "latency" ? b.base_ms / b.opt_ms : b.base_rss / b.opt_rss;
-      return rb - ra;
-    });
-  } else if (sort === "baseline") {
-    items = [...items].sort((a, b) => (metric === "latency" ? b.base_ms - a.base_ms : b.base_rss - a.base_rss));
-  } else if (sort === "latest") {
-    items = [...items].sort((a, b) => (metric === "latency" ? b.opt_ms - a.opt_ms : b.opt_rss - a.opt_rss));
-  }
-
-  const maxVal = Math.max(...items.map(d => metric === "latency" ? Math.max(d.base_ms, d.opt_ms) : Math.max(d.base_rss, d.opt_rss)), 0.001);
-
-  const container = document.getElementById("rows");
-  container.innerHTML = items.map(d => {
-    const isLat = metric === "latency";
-    const bVal = isLat ? d.base_ms : d.base_rss;
-    const oVal = isLat ? d.opt_ms : d.opt_rss;
-    const unit = isLat ? "ms" : "MiB";
-    const ratio = bVal / oVal;
-    const pct = ((1 - oVal / bVal) * 100);
-    const badgeText = isLat
-      ? (ratio >= 1.05 ? `${ratio.toFixed(2)}×` : `${pct >= 0 ? "-" : "+"}${Math.abs(pct).toFixed(0)}%`)
-      : (pct > 0.5 ? `-${pct.toFixed(1)}%` : "0.0%");
-    const isFlat = isLat ? ratio < 1.05 : pct <= 0.5;
-    const isExp = expanded.has(d.name);
-    const bMin = Math.min(...d.base_s), bMax = Math.max(...d.base_s);
-    const oMin = Math.min(...d.opt_s), oMax = Math.max(...d.opt_s);
-    const sMax = Math.max(bMax, oMax);
+  const grid = document.getElementById("grid");
+  grid.innerHTML = names.map((n, idx) => {
+    const values = HISTORY.map(h => isLat ? h.results[n].median_ms : h.results[n].median_peak_mib);
+    const first = values[0], last = values[values.length - 1];
+    const ratio = first / last;
+    const pct = (1 - last / first) * 100;
+    let badgeText, badgeCls = "";
+    if (isLat) {
+      if (ratio >= 1.05) badgeText = `${ratio.toFixed(2)}×`;
+      else if (ratio <= 0.90) { badgeText = `+${Math.abs(pct).toFixed(0)}%`; badgeCls = "warn"; }
+      else { badgeText = `${pct >= 0 ? "-" : "+"}${Math.abs(pct).toFixed(0)}%`; badgeCls = "flat"; }
+    } else {
+      badgeText = `${pct >= 0 ? "-" : "+"}${Math.abs(pct).toFixed(1)}%`;
+      badgeCls = Math.abs(pct) < 1 ? "flat" : (pct < 0 ? "warn" : "");
+    }
 
     return `
-      <div class="row ${isExp ? "expanded" : ""}" data-name="${d.name}">
-        <div class="row-top">
-          <div class="cmd-name">${d.name}</div>
-          <div class="metrics">
-            <span class="val-base">${bVal.toFixed(2)} ${unit}</span>
-            <span style="color:var(--muted)">→</span>
-            <span class="val-opt">${oVal.toFixed(2)} ${unit}</span>
-            <span class="badge ${isFlat ? "flat" : ""}">${badgeText}</span>
+      <div class="card">
+        <div class="card-head">
+          <div class="cmd-name">${n}</div>
+          <div class="card-meta">
+            <span>${first.toFixed(2)} → <span class="now">${last.toFixed(2)} ${unit}</span></span>
+            <span class="badge ${badgeCls}">${badgeText}</span>
           </div>
         </div>
-        <div class="bars">
-          <div class="bar-track"><div class="bar-fill ${isLat ? "bar-base" : "bar-rss-base"}" style="width:${(bVal / maxVal * 100).toFixed(1)}%"></div></div>
-          <div class="bar-track"><div class="bar-fill ${isLat ? "bar-opt" : "bar-rss-opt"}" style="width:${(oVal / maxVal * 100).toFixed(1)}%"></div></div>
-        </div>
-        <div class="detail">
-          <div>
-            <div>Baseline: min ${bMin.toFixed(2)} · med ${d.base_ms.toFixed(2)} · max ${bMax.toFixed(2)} ms</div>
-            ${sparkHtml(d.base_s, sMax, "var(--baseline)")}
-          </div>
-          <div>
-            <div>Optimized: min ${oMin.toFixed(2)} · med ${d.opt_ms.toFixed(2)} · max ${oMax.toFixed(2)} ms</div>
-            ${sparkHtml(d.opt_s, sMax, "var(--optimized)")}
-          </div>
+        <div class="chart-wrap">
+          ${buildChartSvg(n, values, unit, colorVar, `g${idx}`)}
         </div>
       </div>
     `;
   }).join("");
 
-  container.querySelectorAll(".row").forEach(el => {
-    el.addEventListener("click", () => {
-      const name = el.dataset.name;
-      if (expanded.has(name)) expanded.delete(name); else expanded.add(name);
-      el.classList.toggle("expanded");
+  grid.querySelectorAll(".pt").forEach(pt => {
+    pt.addEventListener("mouseenter", e => {
+      tooltip.innerHTML = `
+        <div><strong>${pt.dataset.cmd}</strong> · ${pt.dataset.sha}</div>
+        <div>${pt.dataset.val} (${pt.dataset.ratio})</div>
+        <div class="t-sub">${pt.dataset.label}</div>
+      `;
+      tooltip.style.display = "block";
+      moveTip(e);
     });
+    pt.addEventListener("mousemove", moveTip);
+    pt.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
   });
+}
+
+function moveTip(e) {
+  const x = Math.min(window.innerWidth - 270, e.clientX + 12);
+  const y = Math.max(8, e.clientY - 58);
+  tooltip.style.left = x + "px";
+  tooltip.style.top = y + "px";
 }
 
 document.getElementById("metric-tabs").addEventListener("click", e => {
@@ -444,8 +356,7 @@ document.getElementById("metric-tabs").addEventListener("click", e => {
   if (!btn) return;
   metric = btn.dataset.metric;
   document.querySelectorAll("#metric-tabs .btn").forEach(b => b.classList.toggle("active", b === btn));
-  renderLegend();
-  renderRows();
+  renderGrid();
 });
 
 document.getElementById("cat-tabs").addEventListener("click", e => {
@@ -453,17 +364,19 @@ document.getElementById("cat-tabs").addEventListener("click", e => {
   if (!btn) return;
   cat = btn.dataset.cat;
   document.querySelectorAll("#cat-tabs .btn").forEach(b => b.classList.toggle("active", b === btn));
-  renderRows();
+  renderGrid();
 });
 
-document.getElementById("sort-select").addEventListener("change", e => {
-  sort = e.target.value;
-  renderRows();
+document.getElementById("scale-tabs").addEventListener("click", e => {
+  const btn = e.target.closest(".btn");
+  if (!btn) return;
+  scale = btn.dataset.scale;
+  document.querySelectorAll("#scale-tabs .btn").forEach(b => b.classList.toggle("active", b === btn));
+  renderGrid();
 });
 
-renderKpis();
-renderLegend();
-renderRows();
+renderCommits();
+renderGrid();
 </script>
 </body>
 </html>

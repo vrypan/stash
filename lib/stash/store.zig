@@ -14,7 +14,12 @@ const Meta = types.Meta;
 const Paths = types.Paths;
 
 const list_cache_name = "list.z.cache";
+const list_delta_name = "list.z.delta";
 const list_cache_magic = "stash-list-z-cache-v3\n";
+const list_delta_op_put: u8 = 1;
+const list_delta_op_del: u8 = 2;
+const delta_compact_ops: usize = 64;
+const delta_compact_bytes: usize = 32 * 1024;
 
 pub const PushResult = struct {
     id: []u8,
@@ -110,19 +115,15 @@ pub const Store = struct {
     }
 
     pub fn writeMeta(self: *const Store, allocator: Allocator, id: []const u8, meta: *const Meta) !void {
-        const cached = readListCache(allocator, &self.paths, null) catch null;
+        const fresh = cacheIsFreshForMutation(allocator, &self.paths);
         try writeMetaFile(allocator, try std.fs.path.join(allocator, &.{ self.paths.attr, id }), meta);
-        if (cached) |list_val| {
-            var items = list_val;
-            if (findMetaIndex(items.items, id)) |idx| {
-                items.items[idx] = meta.*;
-                writeListCache(allocator, &self.paths, items.items) catch {
-                    invalidateCacheWithPaths(allocator, &self.paths);
-                };
-                return;
-            }
+        if (fresh) {
+            appendDeltaPut(allocator, &self.paths, meta) catch {
+                invalidateCacheWithPaths(allocator, &self.paths);
+            };
+        } else {
+            invalidateCacheWithPaths(allocator, &self.paths);
         }
-        invalidateCacheWithPaths(allocator, &self.paths);
     }
 
     pub fn setAttr(self: *const Store, allocator: Allocator, id: []const u8, key: []const u8, value: []const u8) !void {
@@ -326,8 +327,12 @@ fn ensureStoreDirs(p: *const Paths) !void {
 }
 
 fn invalidateCacheWithPaths(allocator: Allocator, p: *const Paths) void {
-    const zig_cache_path = std.fs.path.join(allocator, &.{ p.cache, list_cache_name }) catch return;
-    runtime.cwd().deleteFile(runtime.process_io, zig_cache_path) catch {};
+    if (std.fs.path.join(allocator, &.{ p.cache, list_cache_name })) |path| {
+        runtime.cwd().deleteFile(runtime.process_io, path) catch {};
+    } else |_| {}
+    if (std.fs.path.join(allocator, &.{ p.cache, list_delta_name })) |path| {
+        runtime.cwd().deleteFile(runtime.process_io, path) catch {};
+    } else |_| {}
 }
 
 pub fn dataPath(allocator: Allocator, id: []const u8) ![]u8 {
@@ -367,23 +372,19 @@ fn filterItems(items: *std.ArrayList(Meta), selection: *const types.MetaSelectio
 }
 
 fn keepOlderThan(items: *std.ArrayList(Meta), id: []const u8) void {
-    for (items.items, 0..) |item, idx| {
-        if (std.mem.eql(u8, item.id, id)) {
-            const older = items.items[idx + 1 ..];
-            std.mem.copyForwards(Meta, items.items[0..older.len], older);
-            items.items.len = older.len;
-            return;
-        }
+    if (findMetaIndex(items.items, id)) |idx| {
+        const older = items.items[idx + 1 ..];
+        std.mem.copyForwards(Meta, items.items[0..older.len], older);
+        items.items.len = older.len;
+        return;
     }
     items.items.len = 0;
 }
 
 fn keepNewerThan(items: *std.ArrayList(Meta), id: []const u8) void {
-    for (items.items, 0..) |item, idx| {
-        if (std.mem.eql(u8, item.id, id)) {
-            items.items.len = idx;
-            return;
-        }
+    if (findMetaIndex(items.items, id)) |idx| {
+        items.items.len = idx;
+        return;
     }
     items.items.len = 0;
 }
@@ -548,7 +549,7 @@ pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Att
     for (attrs) |item| try meta.setAttr(allocator, item.key, item.value);
     if (interrupted) try meta.setAttr(allocator, "partial", "true");
 
-    const cached = readListCache(allocator, &p, null) catch null;
+    const cache_fresh = cacheIsFreshForMutation(allocator, &p);
 
     var tmp_attr_name_buf: [64]u8 = undefined;
     const tmp_attr_name = std.fmt.bufPrint(&tmp_attr_name_buf, "{s}.attr", .{id}) catch return error.Overflow;
@@ -570,14 +571,8 @@ pub fn pushInput(allocator: Allocator, file_arg: ?[]const u8, attrs: []const Att
         },
         else => return err,
     };
-    if (cached) |list_val| {
-        var items = list_val;
-        const pos = insertPosDesc(items.items, id);
-        items.insert(allocator, pos, meta) catch {
-            invalidateCacheWithPaths(allocator, &p);
-            return .{ .id = id, .interrupted = interrupted };
-        };
-        writeListCache(allocator, &p, items.items) catch {
+    if (cache_fresh) {
+        appendDeltaPut(allocator, &p, &meta) catch {
             invalidateCacheWithPaths(allocator, &p);
         };
     } else {
@@ -598,7 +593,7 @@ pub fn removeId(allocator: Allocator, id: []const u8) !void {
 pub fn removeIds(allocator: Allocator, ids: []const []const u8) !void {
     if (ids.len == 0) return;
     const p = try basePaths(allocator);
-    const cached = readListCache(allocator, &p, null) catch null;
+    const cache_fresh = cacheIsFreshForMutation(allocator, &p);
 
     var data_dir = runtime.cwd().openDir(runtime.process_io, p.data, .{}) catch |err| switch (err) {
         error.FileNotFound => null,
@@ -617,24 +612,8 @@ pub fn removeIds(allocator: Allocator, ids: []const []const u8) !void {
         if (attr_dir) |d| d.deleteFile(runtime.process_io, id) catch |err| if (err != error.FileNotFound) return err;
     }
 
-    if (cached) |list_val| {
-        var items = list_val;
-        var write: usize = 0;
-        for (items.items) |meta| {
-            var removed = false;
-            for (ids) |rid| {
-                if (std.mem.eql(u8, meta.id, rid)) {
-                    removed = true;
-                    break;
-                }
-            }
-            if (!removed) {
-                items.items[write] = meta;
-                write += 1;
-            }
-        }
-        items.items.len = write;
-        writeListCache(allocator, &p, items.items) catch {
+    if (cache_fresh) {
+        appendDeltaDel(allocator, &p, ids) catch {
             invalidateCacheWithPaths(allocator, &p);
         };
     } else {
@@ -715,16 +694,134 @@ fn listCachePath(allocator: Allocator, p: *const Paths) ![]u8 {
     return std.fs.path.join(allocator, &.{ p.cache, list_cache_name });
 }
 
+fn listDeltaPath(allocator: Allocator, p: *const Paths) ![]u8 {
+    return std.fs.path.join(allocator, &.{ p.cache, list_delta_name });
+}
+
+fn cacheIsFreshForMutation(allocator: Allocator, p: *const Paths) bool {
+    const cache_path = listCachePath(allocator, p) catch return false;
+    const cache_stat = runtime.cwd().statFile(runtime.process_io, cache_path, .{}) catch return false;
+    var newest_stat = cache_stat;
+    if (listDeltaPath(allocator, p)) |delta_path| {
+        if (runtime.cwd().statFile(runtime.process_io, delta_path, .{})) |delta_stat| {
+            if (statNewerThan(delta_stat, newest_stat)) newest_stat = delta_stat;
+        } else |_| {}
+    } else |_| {}
+    const attr_dir_stat = runtime.cwd().statFile(runtime.process_io, p.attr, .{}) catch |err| switch (err) {
+        error.FileNotFound => return true,
+        else => return false,
+    };
+    return !statNewerThan(attr_dir_stat, newest_stat);
+}
+
+fn appendDeltaBytes(allocator: Allocator, p: *const Paths, bytes: []const u8) !void {
+    const delta_path = try listDeltaPath(allocator, p);
+    var file = try runtime.cwd().createFile(runtime.process_io, delta_path, .{ .truncate = false });
+    defer file.close(runtime.process_io);
+    const st = try file.stat(runtime.process_io);
+    try file.writePositionalAll(runtime.process_io, bytes, st.size);
+}
+
+fn appendDeltaPut(allocator: Allocator, p: *const Paths, meta: *const Meta) !void {
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    const writer = &aw.writer;
+    try writer.writeByte(list_delta_op_put);
+    try writeCacheMeta(writer, meta);
+    try appendDeltaBytes(allocator, p, aw.written());
+}
+
+fn appendDeltaDel(allocator: Allocator, p: *const Paths, ids: []const []const u8) !void {
+    var aw = std.Io.Writer.Allocating.init(allocator);
+    const writer = &aw.writer;
+    for (ids) |id| {
+        try writer.writeByte(list_delta_op_del);
+        try writeCacheBytes(writer, id);
+    }
+    try appendDeltaBytes(allocator, p, aw.written());
+}
+
+fn readDeltaFile(allocator: Allocator, p: *const Paths, cache_stat: std.Io.File.Stat) !?struct { data: []u8, stat: std.Io.File.Stat } {
+    const delta_path = try listDeltaPath(allocator, p);
+    var file = runtime.cwd().openFile(runtime.process_io, delta_path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => return err,
+    };
+    defer file.close(runtime.process_io);
+    const delta_stat = try file.stat(runtime.process_io);
+    if (statNewerThan(cache_stat, delta_stat)) {
+        // Stale delta left behind from an earlier snapshot; ignore it.
+        return null;
+    }
+    if (delta_stat.size == 0) return null;
+    if (delta_stat.size > 16 * 1024 * 1024) return error.InvalidCache;
+    const len: usize = @intCast(delta_stat.size);
+    const data = try allocator.alloc(u8, len);
+    var filled: usize = 0;
+    while (filled < len) {
+        const n = try runtime.fileRead(file, data[filled..]);
+        if (n == 0) break;
+        filled += n;
+    }
+    return .{ .data = data[0..filled], .stat = delta_stat };
+}
+
+fn replayDelta(allocator: Allocator, out: *std.ArrayList(Meta), delta_data: []u8) !usize {
+    var reader = CacheReader{ .data = delta_data };
+    var ops: usize = 0;
+    while (reader.pos < reader.data.len) {
+        const op = try reader.readU8();
+        ops += 1;
+        switch (op) {
+            list_delta_op_put => {
+                var meta = Meta.init();
+                meta.id = try reader.readBytes();
+                meta.ts = try reader.readBytes();
+                meta.size = try reader.readI64();
+                meta.preview = try reader.readBytes();
+                const attr_count = try reader.readU32();
+                if (attr_count > (reader.data.len - reader.pos) / 8) return error.InvalidCache;
+                if (attr_count > 0) {
+                    try meta.attrs.ensureTotalCapacityPrecise(allocator, attr_count);
+                    var attr_i: u32 = 0;
+                    while (attr_i < attr_count) : (attr_i += 1) {
+                        meta.attrs.appendAssumeCapacity(.{
+                            .key = try reader.readBytes(),
+                            .value = try reader.readBytes(),
+                        });
+                    }
+                }
+                if (findMetaIndex(out.items, meta.id)) |idx| {
+                    out.items[idx] = meta;
+                } else {
+                    const pos = insertPosDesc(out.items, meta.id);
+                    try out.insert(allocator, pos, meta);
+                }
+            },
+            list_delta_op_del => {
+                const id = try reader.readBytes();
+                if (findMetaIndex(out.items, id)) |idx| {
+                    _ = out.orderedRemove(idx);
+                }
+            },
+            else => return error.InvalidCache,
+        }
+    }
+    return ops;
+}
+
 fn readListCache(allocator: Allocator, p: *const Paths, limit: ?usize) !std.ArrayList(Meta) {
     const path = try listCachePath(allocator, p);
     var file = try runtime.cwd().openFile(runtime.process_io, path, .{});
     defer file.close(runtime.process_io);
     const cache_stat = try file.stat(runtime.process_io);
 
+    const delta = try readDeltaFile(allocator, p, cache_stat);
+    const newest_stat = if (delta) |d| (if (statNewerThan(d.stat, cache_stat)) d.stat else cache_stat) else cache_stat;
+
     // Check directory freshness before reading or deserializing the cache.
     var attr_missing = false;
     if (runtime.cwd().statFile(runtime.process_io, p.attr, .{})) |attr_dir_stat| {
-        if (statNewerThan(attr_dir_stat, cache_stat)) return error.StaleCache;
+        if (statNewerThan(attr_dir_stat, newest_stat)) return error.StaleCache;
     } else |err| switch (err) {
         error.FileNotFound => attr_missing = true,
         else => |e| return e,
@@ -744,17 +841,20 @@ fn readListCache(allocator: Allocator, p: *const Paths, limit: ?usize) !std.Arra
     try reader.expect(list_cache_magic);
     const count = try reader.readU32();
     const total_attrs = try reader.readU32();
-    if (attr_missing and count != 0) return error.StaleCache;
+    if (attr_missing and count != 0 and delta == null) return error.StaleCache;
     // Even empty fields need three lengths, a size and an attribute count.
     if (count > (reader.data.len - reader.pos) / 24) return error.InvalidCache;
     if (total_attrs > (reader.data.len - reader.pos) / 8) return error.InvalidCache;
-    const target_count: u32 = if (limit) |lim| @intCast(@min(@as(usize, count), lim)) else count;
+
+    // If a delta exists, load the full base snapshot so PUT/DEL ops apply accurately.
+    const effective_limit: ?usize = if (delta != null) null else limit;
+    const target_count: u32 = if (effective_limit) |lim| @intCast(@min(@as(usize, count), lim)) else count;
 
     var out: std.ArrayList(Meta) = .empty;
     try out.ensureTotalCapacityPrecise(allocator, target_count);
 
     // For full cache loads, allocate one flat []Attr backing slice instead of N per-entry allocations.
-    const flat_attrs: ?[]Attr = if (limit == null and total_attrs > 0)
+    const flat_attrs: ?[]Attr = if (effective_limit == null and total_attrs > 0)
         try allocator.alloc(Attr, total_attrs)
     else
         null;
@@ -793,6 +893,17 @@ fn readListCache(allocator: Allocator, p: *const Paths, limit: ?usize) !std.Arra
         out.appendAssumeCapacity(meta);
     }
     if (target_count == count and reader.pos != reader.data.len) return error.InvalidCache;
+
+    if (delta) |d| {
+        const ops = try replayDelta(allocator, &out, d.data);
+        if (attr_missing and out.items.len != 0) return error.StaleCache;
+        if (ops >= delta_compact_ops or d.data.len >= delta_compact_bytes) {
+            writeListCache(allocator, p, out.items) catch {};
+        }
+        if (limit) |lim| {
+            if (out.items.len > lim) out.items.len = lim;
+        }
+    }
     return out;
 }
 
@@ -801,6 +912,14 @@ fn readListCacheIds(allocator: Allocator, p: *const Paths) ![]const []const u8 {
     var file = try runtime.cwd().openFile(runtime.process_io, path, .{});
     defer file.close(runtime.process_io);
     const cache_stat = try file.stat(runtime.process_io);
+
+    // If a pending delta exists, replay via readListCache (which also handles compaction).
+    if (try readDeltaFile(allocator, p, cache_stat) != null) {
+        const items = try readListCache(allocator, p, null);
+        const ids = try allocator.alloc([]const u8, items.items.len);
+        for (items.items, 0..) |meta, idx| ids[idx] = meta.id;
+        return ids;
+    }
 
     var attr_missing = false;
     if (runtime.cwd().statFile(runtime.process_io, p.attr, .{})) |attr_dir_stat| {
@@ -881,15 +1000,7 @@ fn writeListCache(allocator: Allocator, p: *const Paths, items: []const Meta) !v
     try writeCacheU32(writer, @intCast(items.len));
     try writeCacheU32(writer, @intCast(total_attrs));
     for (items) |*meta| {
-        try writeCacheBytes(writer, meta.id);
-        try writeCacheBytes(writer, meta.ts);
-        try writeCacheI64(writer, meta.size);
-        try writeCacheBytes(writer, meta.preview);
-        try writeCacheU32(writer, @intCast(meta.attrs.items.len));
-        for (meta.attrs.items) |attr| {
-            try writeCacheBytes(writer, attr.key);
-            try writeCacheBytes(writer, attr.value);
-        }
+        try writeCacheMeta(writer, meta);
     }
     try output.flush();
     file.close(runtime.process_io);
@@ -901,6 +1012,21 @@ fn writeListCache(allocator: Allocator, p: *const Paths, items: []const Meta) !v
         },
         else => return err,
     };
+    if (listDeltaPath(allocator, p)) |delta_path| {
+        runtime.cwd().deleteFile(runtime.process_io, delta_path) catch {};
+    } else |_| {}
+}
+
+fn writeCacheMeta(writer: anytype, meta: *const Meta) !void {
+    try writeCacheBytes(writer, meta.id);
+    try writeCacheBytes(writer, meta.ts);
+    try writeCacheI64(writer, meta.size);
+    try writeCacheBytes(writer, meta.preview);
+    try writeCacheU32(writer, @intCast(meta.attrs.items.len));
+    for (meta.attrs.items) |attr| {
+        try writeCacheBytes(writer, attr.key);
+        try writeCacheBytes(writer, attr.value);
+    }
 }
 
 const CacheReader = struct {
@@ -910,6 +1036,13 @@ const CacheReader = struct {
     fn expect(self: *CacheReader, expected: []const u8) !void {
         if (self.data.len < expected.len or !std.mem.eql(u8, self.data[0..expected.len], expected)) return error.InvalidCache;
         self.pos = expected.len;
+    }
+
+    fn readU8(self: *CacheReader) !u8 {
+        if (self.pos + 1 > self.data.len) return error.InvalidCache;
+        const value = self.data[self.pos];
+        self.pos += 1;
+        return value;
     }
 
     fn readU32(self: *CacheReader) !u32 {
@@ -987,27 +1120,26 @@ pub fn resolveInItemsIndex(allocator: Allocator, items: []const Meta, input: []c
     }
     const lower = try asciiLower(allocator, raw);
     if (lower.len < types.min_id_len) return error.IdTooShort;
-    var prefix: ?usize = null;
+
+    // 1. O(log N) exact match on descending-sorted items.
+    if (findMetaIndex(items, lower)) |idx| return idx;
+
+    // 2. O(log N) prefix match: items starting with `lower` sit immediately before insertPosDesc(items, lower).
+    const pos = insertPosDesc(items, lower);
+    if (pos > 0 and std.mem.startsWith(u8, items[pos - 1].id, lower)) {
+        if (pos >= 2 and std.mem.startsWith(u8, items[pos - 2].id, lower)) return error.AmbiguousId;
+        return pos - 1;
+    }
+
+    // 3. Fallback suffix match (e.g. 8-char short IDs).
     var suffix: ?usize = null;
-    var prefix_ambig = false;
-    var suffix_ambig = false;
     for (items, 0..) |item, idx| {
-        if (std.mem.eql(u8, item.id, lower)) return idx;
-        if (std.mem.startsWith(u8, item.id, lower)) {
-            if (prefix != null) prefix_ambig = true else prefix = idx;
-        }
         if (std.mem.endsWith(u8, item.id, lower)) {
-            if (suffix != null) suffix_ambig = true else suffix = idx;
+            if (suffix != null) return error.AmbiguousId;
+            suffix = idx;
         }
     }
-    if (prefix) |idx| {
-        if (prefix_ambig) return error.AmbiguousId;
-        return idx;
-    }
-    if (suffix) |idx| {
-        if (suffix_ambig) return error.AmbiguousId;
-        return idx;
-    }
+    if (suffix) |idx| return idx;
     return error.NotFound;
 }
 
@@ -1335,4 +1467,67 @@ test "allDigits rejects empty and non-numeric input" {
     try testing.expect(allDigits("12345"));
     try testing.expect(!allDigits(""));
     try testing.expect(!allDigits("12a45"));
+}
+
+test "resolveInItemsIndex handles exact, prefix, ambiguous, and suffix lookups" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var id0 = "01zzzz00000000000000000aaa".*;
+    var id1 = "01abcd99999999999999999bbb".*;
+    var id2 = "01abcd11111111111111111ccc".*;
+    var id3 = "01000000000000000000000ddd".*;
+    var m0 = Meta.init();
+    m0.id = &id0;
+    var m1 = Meta.init();
+    m1.id = &id1;
+    var m2 = Meta.init();
+    m2.id = &id2;
+    var m3 = Meta.init();
+    m3.id = &id3;
+    const items = [_]Meta{ m0, m1, m2, m3 };
+
+    try testing.expectEqual(@as(usize, 1), try resolveInItemsIndex(alloc, &items, "01abcd99999999999999999bbb"));
+    try testing.expectEqual(@as(usize, 0), try resolveInItemsIndex(alloc, &items, "01zzzz"));
+    try testing.expectEqual(@as(usize, 1), try resolveInItemsIndex(alloc, &items, "01abcd9"));
+    try testing.expectError(error.AmbiguousId, resolveInItemsIndex(alloc, &items, "01abcd"));
+    try testing.expectEqual(@as(usize, 2), try resolveInItemsIndex(alloc, &items, "11111ccc"));
+    try testing.expectError(error.NotFound, resolveInItemsIndex(alloc, &items, "999999"));
+}
+
+test "replayDelta applies PUT insert, PUT update, and DEL in order" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var out: std.ArrayList(Meta) = .empty;
+    var base_id = "01b00000000000000000000000".*;
+    var base = Meta.init();
+    base.id = &base_id;
+    base.size = 10;
+    try out.append(alloc, base);
+
+    var aw = std.Io.Writer.Allocating.init(alloc);
+    const w = &aw.writer;
+    // PUT newer entry
+    var new_id = "01c00000000000000000000000".*;
+    var newer = Meta.init();
+    newer.id = &new_id;
+    newer.size = 20;
+    try w.writeByte(list_delta_op_put);
+    try writeCacheMeta(w, &newer);
+    // PUT update existing entry
+    base.size = 99;
+    try w.writeByte(list_delta_op_put);
+    try writeCacheMeta(w, &base);
+    // DEL newer entry
+    try w.writeByte(list_delta_op_del);
+    try writeCacheBytes(w, &new_id);
+
+    const ops = try replayDelta(alloc, &out, aw.written());
+    try testing.expectEqual(@as(usize, 3), ops);
+    try testing.expectEqual(@as(usize, 1), out.items.len);
+    try testing.expectEqualStrings("01b00000000000000000000000", out.items[0].id);
+    try testing.expectEqual(@as(i64, 99), out.items[0].size);
 }

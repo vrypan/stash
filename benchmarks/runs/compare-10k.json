@@ -1,0 +1,98 @@
+{
+  "entries": 10000,
+  "runs": 5,
+  "results": {
+    "v0.11.0": {
+      "ls -l -n 20": {
+        "median_ms": 3.818
+      },
+      "ls -l": {
+        "median_ms": 29.953
+      },
+      "ls --json -n 20": {
+        "median_ms": 6.862
+      },
+      "ls --json": {
+        "median_ms": 1456.805
+      },
+      "attr @1 --preview": {
+        "median_ms": 3.164
+      },
+      "ls -l after attr update": {
+        "median_ms": 386.073
+      },
+      "push (into 10k store)": {
+        "median_ms": 3.135
+      },
+      "rm @1 (from 10k store)": {
+        "median_ms": 383.705
+      },
+      "grep (no matches)": {
+        "median_ms": 260.52,
+        "median_peak_mib": 12.125
+      },
+      "grep (rare)": {
+        "median_ms": 270.957,
+        "median_peak_mib": 12.109
+      },
+      "grep (frequent)": {
+        "median_ms": 281.981,
+        "median_peak_mib": 12.109
+      },
+      "grep --json": {
+        "median_ms": 803.462,
+        "median_peak_mib": 12.109
+      },
+      "grep -i": {
+        "median_ms": 284.488,
+        "median_peak_mib": 12.109
+      }
+    },
+    "working": {
+      "ls -l -n 20": {
+        "median_ms": 2.786
+      },
+      "ls -l": {
+        "median_ms": 5.807
+      },
+      "ls --json -n 20": {
+        "median_ms": 2.737
+      },
+      "ls --json": {
+        "median_ms": 10.213
+      },
+      "attr @1 --preview": {
+        "median_ms": 2.618
+      },
+      "ls -l after attr update": {
+        "median_ms": 3.393
+      },
+      "push (into 10k store)": {
+        "median_ms": 2.945
+      },
+      "rm @1 (from 10k store)": {
+        "median_ms": 3.669
+      },
+      "grep (no matches)": {
+        "median_ms": 76.719,
+        "median_peak_mib": 5.672
+      },
+      "grep (rare)": {
+        "median_ms": 75.923,
+        "median_peak_mib": 5.688
+      },
+      "grep (frequent)": {
+        "median_ms": 76.409,
+        "median_peak_mib": 6.234
+      },
+      "grep --json": {
+        "median_ms": 75.93,
+        "median_peak_mib": 7.531
+      },
+      "grep -i": {
+        "median_ms": 77.709,
+        "median_peak_mib": 6.234
+      }
+    }
+  }
+}
