@@ -2,6 +2,32 @@
 
 All notable changes to `stash` are documented in this file.
 
+## 0.12.0
+
+- **Breaking:** Stashing a file now requires `stash push <FILE>` (bare `stash`
+  still handles stdin and smart `tee` mode in pipelines).
+- Migrate CLI parsing, help formatting, and shell completion generation to
+  `vrypan/zecli`, adding terminal-aware help styling, option choice validation,
+  and file completion for `stash push`.
+- Add `stash cat` enhancements: `--lines <START:END>`, `-N`/`--line-numbers`,
+  `-H`/`--headers`, and `--json` output modes.
+- Add `stash grep` enhancements: context lines (`-A`, `-B`, `-C`), per-entry
+  match limit (`-m`/`--max-count`), and repeatable `-e`/`--pattern` (OR
+  semantics).
+- Replace experimental `stash-memory/` with `stash-context/`: an agent-agnostic
+  skill (`SKILL.md`), agent setup prompt (`INSTALL.md`), and `stash-transcript`
+  CLI/pre-compaction hook using a shared agent store (`STASH_AGENTS_DIR`,
+  default `~/.local/share/stash-agents`) scoped by pocket.
+- Migrate codebase to Zig 0.17.
+- Major performance improvements: parallel `stash grep` worker pool, SIMD
+  scanning, v3 flat list cache with append-only delta updates, binary-search ID
+  lookups, and zero-copy file push.
+- Add CLI performance benchmark suite (`make bench`, under `tests/benchmarks/`)
+  and shrink `ReleaseSmall` binaries via symbol stripping, concrete `Io.Writer`
+  interfaces, and integer size formatting.
+- Refresh `README.md` and `docs/` to match the current CLI; consolidate repo
+  layout (`docs/demos/`, `tests/benchmarks/`, `src/stash/`).
+
 ## 0.11.0
 
 - Add `stash push --replace <REF>` (also `stash --replace` and
