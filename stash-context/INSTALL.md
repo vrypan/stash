@@ -36,12 +36,13 @@ If they say **yes**:
 
 1. **Install the helper script:** Copy `stash-transcript` from the same directory as this file—or fetch it from `https://raw.githubusercontent.com/vrypan/stash/main/stash-context/stash-transcript`—to an executable directory on `PATH` (e.g., `~/.local/bin/stash-transcript`) with mode `0755`. Warn the user if the chosen directory is not currently on `PATH`.
 2. **Wire the hook (if supported by your harness):**
-   - Check whether your harness supports a pre-compaction / pre-compression hook (for example, `PreCompact` in Claude Code's `~/.claude/settings.json`, or `PreCompress` in Gemini CLI's `~/.gemini/settings.json`).
+   - Check whether your harness supports a pre-compaction / pre-compression hook (for example, `PreCompact` in Claude Code's `~/.claude/settings.json` or Codex's `~/.codex/hooks.json`, or `PreCompress` in Gemini CLI's `~/.gemini/settings.json`).
    - If supported, **merge** a hook command invoking:
      ```text
      stash-transcript --hook --agent <your-harness-name>
      ```
      into the existing settings file without clobbering other hooks or settings. Ask before modifying global user config if your harness requires confirmation.
+   - If your harness's hook schema supports a descriptive label or status field (for example, `"statusMessage": "Stash transcript before compaction"` in Codex or Claude Code, or `name`/`description` in Gemini CLI), include it so the hook is clearly identified in `/hooks` or settings UIs instead of appearing as an unnamed hook.
    - If your harness does not support a pre-compaction hook, skip hook configuration and let the user know they can still run `stash-transcript <file>` manually.
 
 ### 4. Verify
