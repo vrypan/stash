@@ -63,12 +63,6 @@ zig build -Doptimize=ReleaseSmall
 cp zig-out/bin/stash /usr/local/bin/stash
 ```
 
-**Radicle**
-
-```sh
-rad clone rad://z85T45pTjMh8gfQ8PPbTuNem8mPC
-```
-
 For bash, zsh, and fish completions, see [docs/completion.md](docs/completion.md).
 
 ## Documentation
