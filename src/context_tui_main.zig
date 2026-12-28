@@ -5,11 +5,12 @@ const zooi = @import("zooi");
 
 const Allocator = std.mem.Allocator;
 const Store = stash.store.Store;
-const Meta = stash.types.Meta;
 const version = build_options.version;
 
 const max_reader_bytes: usize = 4 * 1024 * 1024;
 const max_events_per_frame: usize = 64;
+const split_min_cols: u16 = 100;
+const max_editorial_width: u16 = 82;
 
 pub const panic = std.debug.FullPanic(struct {
     fn f(msg: []const u8, first_trace_addr: ?usize) noreturn {
@@ -17,6 +18,34 @@ pub const panic = std.debug.FullPanic(struct {
         std.debug.defaultPanic(msg, first_trace_addr);
     }
 }.f);
+
+// Theme-safe ANSI 16 palette (adapts to light & dark terminal themes)
+const Palette = struct {
+    const accent: zooi.Style = .{ .fg = .{ .ansi = 6 }, .bold = true }; // cyan bold
+    const accent_soft: zooi.Style = .{ .fg = .{ .ansi = 6 } };
+    const id_style: zooi.Style = .{ .fg = .{ .ansi = 3 } }; // yellow/amber
+    const id_selected: zooi.Style = .{ .fg = .{ .ansi = 3 }, .bold = true };
+    const title_normal: zooi.Style = .{};
+    const title_selected: zooi.Style = .{ .bold = true };
+    const dim: zooi.Style = .{ .dim = true };
+    const dim_italic: zooi.Style = .{ .dim = true, .italic = true };
+    const rule: zooi.Style = .{ .dim = true };
+    const success: zooi.Style = .{ .fg = .{ .ansi = 2 }, .bold = true };
+    const err_style: zooi.Style = .{ .fg = .{ .ansi = 1 }, .bold = true };
+    const query_style: zooi.Style = .{ .fg = .{ .ansi = 2 }, .bold = true };
+    const h1: zooi.Style = .{ .fg = .{ .ansi = 6 }, .bold = true, .underline = true };
+    const h2: zooi.Style = .{ .fg = .{ .ansi = 6 }, .bold = true };
+    const h3: zooi.Style = .{ .bold = true };
+    const code_block: zooi.Style = .{ .fg = .{ .ansi = 3 } };
+    const code_inline: zooi.Style = .{ .fg = .{ .ansi = 3 } };
+    const code_fence: zooi.Style = .{ .dim = true, .italic = true };
+    const quote_text: zooi.Style = .{ .italic = true, .dim = true };
+    const link_text: zooi.Style = .{ .fg = .{ .ansi = 6 }, .underline = true };
+    const pill_active: zooi.Style = .{ .fg = .{ .ansi = 6 }, .bold = true };
+    const pill_kind_ctx: zooi.Style = .{ .fg = .{ .ansi = 3 }, .bold = true };
+    const pill_kind_tr: zooi.Style = .{ .fg = .{ .ansi = 5 }, .bold = true };
+    const pill_status: zooi.Style = .{ .fg = .{ .ansi = 5 }, .bold = true };
+};
 
 pub const KindFilter = enum {
     context,
@@ -71,6 +100,7 @@ pub const Mode = enum {
     reader,
     confirm_delete,
     pick_status,
+    help,
 };
 
 pub const Entry = struct {
@@ -108,10 +138,70 @@ pub const Entry = struct {
     }
 };
 
-pub const WrappedLine = struct {
+pub const LineKind = enum {
+    blank,
+    paragraph,
+    h1,
+    h2,
+    h3,
+    bullet,
+    bullet_cont,
+    quote,
+    code_fence,
+    code,
+    rule,
+};
+
+pub const MdLine = struct {
     start: usize,
     end: usize,
+    kind: LineKind,
+    indent: u8 = 0,
     replacement: bool = false,
+};
+
+pub const DocumentBuffer = struct {
+    item_idx: ?usize = null,
+    body: []u8 = &.{},
+    truncated: bool = false,
+    lines: std.ArrayList(MdLine) = .empty,
+    wrap_cols: u16 = 0,
+
+    pub fn deinit(self: *DocumentBuffer, gpa: Allocator) void {
+        self.clear(gpa);
+        self.lines.deinit(gpa);
+    }
+
+    pub fn clear(self: *DocumentBuffer, gpa: Allocator) void {
+        if (self.body.len > 0) {
+            gpa.free(self.body);
+            self.body = &.{};
+        }
+        self.item_idx = null;
+        self.truncated = false;
+        self.lines.clearRetainingCapacity();
+        self.wrap_cols = 0;
+    }
+
+    pub fn set(self: *DocumentBuffer, gpa: Allocator, item_idx: usize, body: []u8, truncated: bool, cols: u16) !void {
+        self.clear(gpa);
+        self.item_idx = item_idx;
+        self.body = body;
+        self.truncated = truncated;
+        try self.ensureWrapped(gpa, cols);
+    }
+
+    pub fn ensureWrapped(self: *DocumentBuffer, gpa: Allocator, wrap_cols_in: u16) !void {
+        const wrap_cols: u16 = @max(@as(u16, 8), wrap_cols_in);
+        if (self.wrap_cols == wrap_cols and (self.lines.items.len > 0 or self.body.len == 0)) {
+            return;
+        }
+        self.lines.clearRetainingCapacity();
+        self.wrap_cols = wrap_cols;
+        if (self.body.len == 0) return;
+
+        try buildMarkdownLines(gpa, self.body, wrap_cols, &self.lines);
+    }
 };
 
 pub const Action = union(enum) {
@@ -138,18 +228,18 @@ pub const Model = struct {
     /// null means all pockets; otherwise index into `pockets`.
     pocket_index: ?usize = null,
     query: std.ArrayList(u8) = .empty,
+    show_preview: bool = true,
 
     list_view: zooi.Viewport = .{},
     mode: Mode = .list,
     return_mode: Mode = .list,
 
-    // Reader state
-    reader_item_idx: ?usize = null,
-    reader_body: []u8 = &.{},
-    reader_truncated: bool = false,
-    reader_lines: std.ArrayList(WrappedLine) = .empty,
-    reader_wrap_cols: u16 = 0,
+    // Full-screen reader state
+    reader: DocumentBuffer = .{},
     reader_offset: usize = 0,
+
+    // Live split-preview cache (for wide terminals in list mode)
+    preview: DocumentBuffer = .{},
 
     // Transient status message shown in footer
     status_msg: ?[]u8 = null,
@@ -169,22 +259,15 @@ pub const Model = struct {
         self.pockets.deinit(self.gpa);
         self.filtered.deinit(self.gpa);
         self.query.deinit(self.gpa);
-        self.clearReader();
-        self.reader_lines.deinit(self.gpa);
+        self.reader.deinit(self.gpa);
+        self.preview.deinit(self.gpa);
         if (self.status_msg) |m| self.gpa.free(m);
         self.gpa.free(self.store_dir);
     }
 
     pub fn clearReader(self: *Model) void {
-        if (self.reader_body.len > 0) {
-            self.gpa.free(self.reader_body);
-            self.reader_body = &.{};
-        }
-        self.reader_truncated = false;
-        self.reader_lines.clearRetainingCapacity();
-        self.reader_wrap_cols = 0;
+        self.reader.clear(self.gpa);
         self.reader_offset = 0;
-        self.reader_item_idx = null;
     }
 
     pub fn setStatusMessage(self: *Model, is_error: bool, comptime fmt: []const u8, args: anytype) void {
@@ -207,9 +290,14 @@ pub const Model = struct {
         return self.pockets.items[idx];
     }
 
+    pub fn isInReader(self: *const Model) bool {
+        return self.mode == .reader or
+            (self.return_mode == .reader and (self.mode == .confirm_delete or self.mode == .pick_status or self.mode == .help));
+    }
+
     pub fn selectedItemIndex(self: *const Model) ?usize {
-        if (self.mode == .reader or (self.return_mode == .reader and (self.mode == .confirm_delete or self.mode == .pick_status))) {
-            return self.reader_item_idx;
+        if (self.isInReader()) {
+            return self.reader.item_idx;
         }
         if (self.filtered.items.len == 0) return null;
         if (self.list_view.cursor >= self.filtered.items.len) return null;
@@ -278,7 +366,7 @@ pub const Model = struct {
         self.pocket_index = null;
     }
 
-    pub fn applyFilters(self: *Model, visible_rows: usize) !void {
+    pub fn applyFilters(self: *Model, visible_items: usize) !void {
         const prev_id: ?[]u8 = if (self.filtered.items.len > 0 and self.list_view.cursor < self.filtered.items.len)
             try self.gpa.dupe(u8, self.items.items[self.filtered.items[self.list_view.cursor]].id)
         else
@@ -312,95 +400,140 @@ pub const Model = struct {
         if (prev_id) |id| {
             for (self.filtered.items, 0..) |item_idx, filtered_pos| {
                 if (std.mem.eql(u8, self.items.items[item_idx].id, id)) {
-                    self.list_view.setCursor(filtered_pos, self.filtered.items.len, visible_rows);
+                    self.list_view.setCursor(filtered_pos, self.filtered.items.len, visible_items);
                     return;
                 }
             }
         }
-        self.list_view.normalize(self.filtered.items.len, visible_rows);
+        self.list_view.normalize(self.filtered.items.len, visible_items);
     }
 
     pub fn setReaderContent(self: *Model, item_idx: usize, body: []u8, truncated: bool, cols: u16) !void {
-        self.clearReader();
-        self.reader_item_idx = item_idx;
-        self.reader_body = body;
-        self.reader_truncated = truncated;
+        const wrap_cols = readerContentWidth(cols);
+        try self.reader.set(self.gpa, item_idx, body, truncated, wrap_cols);
         self.reader_offset = 0;
         self.mode = .reader;
         self.return_mode = .list;
-        try self.ensureReaderWrapped(cols);
     }
 
     pub fn ensureReaderWrapped(self: *Model, cols: u16) !void {
-        const wrap_cols: u16 = if (cols > 2) cols - 2 else 1;
-        if (self.reader_wrap_cols == wrap_cols and (self.reader_lines.items.len > 0 or self.reader_body.len == 0)) {
-            return;
-        }
-        self.reader_lines.clearRetainingCapacity();
-        self.reader_wrap_cols = wrap_cols;
-
-        if (self.reader_body.len == 0) {
-            self.reader_offset = 0;
-            return;
-        }
-
-        var iter = try zooi.wrap.iterator(self.reader_body, wrap_cols, .word);
-        while (iter.next()) |frag| {
-            try self.reader_lines.append(self.gpa, .{
-                .start = frag.start,
-                .end = frag.end,
-                .replacement = frag.kind == .replacement,
-            });
-        }
-        if (self.reader_offset >= self.reader_lines.items.len and self.reader_lines.items.len > 0) {
-            self.reader_offset = self.reader_lines.items.len - 1;
+        try self.reader.ensureWrapped(self.gpa, readerContentWidth(cols));
+        if (self.reader_offset >= self.reader.lines.items.len and self.reader.lines.items.len > 0) {
+            self.reader_offset = self.reader.lines.items.len - 1;
         }
     }
 
-    pub fn updateEntryStatus(self: *Model, item_idx: usize, new_status: []const u8, visible_rows: usize) !void {
+    pub fn setPreviewContent(self: *Model, item_idx: usize, body: []u8, truncated: bool, cols: u16) !void {
+        const wrap_cols = previewContentWidth(cols);
+        try self.preview.set(self.gpa, item_idx, body, truncated, wrap_cols);
+    }
+
+    pub fn ensurePreviewWrapped(self: *Model, cols: u16) !void {
+        try self.preview.ensureWrapped(self.gpa, previewContentWidth(cols));
+    }
+
+    pub fn updateEntryStatus(self: *Model, item_idx: usize, new_status: []const u8, visible_items: usize) !void {
         if (item_idx >= self.items.items.len) return;
         const duped = try self.gpa.dupe(u8, new_status);
         self.gpa.free(self.items.items[item_idx].status);
         self.items.items[item_idx].status = duped;
-        try self.applyFilters(visible_rows);
+        try self.applyFilters(visible_items);
     }
 
-    pub fn removeEntryAt(self: *Model, item_idx: usize, preferred_pocket: ?[]const u8, visible_rows: usize) !void {
+    pub fn removeEntryAt(self: *Model, item_idx: usize, preferred_pocket: ?[]const u8, visible_items: usize) !void {
         if (item_idx >= self.items.items.len) return;
         var removed = self.items.orderedRemove(item_idx);
         removed.deinit(self.gpa);
-        if (self.reader_item_idx) |ridx| {
+
+        if (self.reader.item_idx) |ridx| {
             if (ridx == item_idx) {
                 self.clearReader();
                 self.mode = .list;
                 self.return_mode = .list;
             } else if (ridx > item_idx) {
-                self.reader_item_idx = ridx - 1;
+                self.reader.item_idx = ridx - 1;
+            }
+        }
+        if (self.preview.item_idx) |pidx| {
+            if (pidx == item_idx) {
+                self.preview.clear(self.gpa);
+            } else if (pidx > item_idx) {
+                self.preview.item_idx = pidx - 1;
             }
         }
         try self.rebuildPockets(preferred_pocket);
-        try self.applyFilters(visible_rows);
+        try self.applyFilters(visible_items);
     }
 };
 
+// ---------------------------------------------------------------------------
+// Layout geometry
+// ---------------------------------------------------------------------------
+
+pub fn splitPreviewActive(model: *const Model, size: zooi.Size) bool {
+    return model.show_preview and size.cols >= split_min_cols;
+}
+
+pub fn splitLeftWidth(cols: u16) u16 {
+    const raw: u16 = @intCast((@as(usize, cols) * 44) / 100);
+    return std.math.clamp(raw, 42, 58);
+}
+
+pub fn previewContentWidth(cols: u16) u16 {
+    if (cols < split_min_cols) return 20;
+    const left_w = splitLeftWidth(cols);
+    const right_w = cols - left_w - 1; // 1 col for vertical divider
+    // 2 cols left padding + 2 cols right margin
+    return if (right_w > 4) @min(right_w - 4, max_editorial_width) else 12;
+}
+
+pub fn readerContentWidth(cols: u16) u16 {
+    // Leave margin on left + right + 1 col scrollbar
+    const avail: u16 = if (cols > 6) cols - 6 else if (cols > 2) cols - 2 else 1;
+    return @min(avail, max_editorial_width);
+}
+
+pub fn readerLeftMargin(cols: u16, content_w: u16) u16 {
+    if (cols <= content_w + 4) return 2;
+    const extra = cols - content_w - 2; // reserve right col for scrollbar
+    return @max(@as(u16, 2), extra / 2);
+}
+
+pub fn cardPitch(size: zooi.Size) usize {
+    // 2 content rows + 1 breathing row on comfortable terminals; compact 2 rows on short panes
+    return if (size.rows >= 16) 3 else 2;
+}
+
 pub fn listVisibleRows(size: zooi.Size) usize {
-    // Row 0: header, Row 1: divider, Row 2: col header, Row rows-2: divider, Row rows-1: footer
+    // Row 0: header, Row 1: rule, Rows 2..rows-3: cards, Row rows-2: rule, Row rows-1: footer
+    if (size.rows <= 5) return 0;
+    const avail: usize = size.rows - 4; // rows 2 .. rows-3 inclusive
+    const pitch = cardPitch(size);
+    if (pitch == 3) {
+        // Last visible card doesn't need a trailing blank line
+        return (avail + 1) / 3;
+    }
+    return avail / 2;
+}
+
+pub fn readerVisibleRows(size: zooi.Size) usize {
+    // Row 0: title, Row 1: meta subtitle, Row 2: rule, Rows 3..rows-3: body, Row rows-2: rule, Row rows-1: footer
     if (size.rows <= 5) return 0;
     return size.rows - 5;
 }
 
-pub fn readerVisibleRows(size: zooi.Size) usize {
-    // Row 0: title, Row 1: meta, Row 2: divider, Row rows-2: divider, Row rows-1: footer
-    if (size.rows <= 5) return 0;
-    return size.rows - 5;
-}
+// ---------------------------------------------------------------------------
+// Update / input handling
+// ---------------------------------------------------------------------------
 
 pub fn update(model: *Model, event: zooi.Event, size: zooi.Size) !Action {
     switch (event) {
         .resize => |new_size| {
             model.list_view.normalize(model.filtered.items.len, listVisibleRows(new_size));
-            if (model.mode == .reader) {
+            if (model.isInReader()) {
                 try model.ensureReaderWrapped(new_size.cols);
+            } else if (splitPreviewActive(model, new_size) and model.preview.item_idx != null) {
+                try model.ensurePreviewWrapped(new_size.cols);
             }
             return .none;
         },
@@ -413,6 +546,10 @@ pub fn update(model: *Model, event: zooi.Event, size: zooi.Size) !Action {
                 .reader => return handleReaderKey(model, key, size),
                 .confirm_delete => return handleConfirmDeleteKey(model, key),
                 .pick_status => return handlePickStatusKey(model, key),
+                .help => {
+                    model.mode = model.return_mode;
+                    return .none;
+                },
             }
         },
     }
@@ -440,6 +577,7 @@ fn handleListKey(model: *Model, key: zooi.Key, size: zooi.Size) !Action {
             if (model.query.items.len > 0) {
                 model.query.clearRetainingCapacity();
                 try model.applyFilters(visible);
+                model.setStatusMessage(false, "search cleared", .{});
             }
         },
         .character => |c| switch (c) {
@@ -450,6 +588,18 @@ fn handleListKey(model: *Model, key: zooi.Key, size: zooi.Size) !Action {
             'G' => if (count > 0) model.list_view.setCursor(count - 1, count, visible),
             '/' => {
                 model.mode = .search;
+            },
+            '?' => {
+                model.return_mode = .list;
+                model.mode = .help;
+            },
+            'v' => {
+                model.show_preview = !model.show_preview;
+                if (size.cols < split_min_cols) {
+                    model.setStatusMessage(false, "preview requires >= {d} cols", .{split_min_cols});
+                } else {
+                    model.setStatusMessage(false, "preview {s}", .{if (model.show_preview) "on" else "off"});
+                }
             },
             'p' => {
                 if (model.pockets.items.len > 0) {
@@ -526,7 +676,7 @@ fn handleSearchKey(model: *Model, key: zooi.Key, size: zooi.Size) !Action {
 fn handleReaderKey(model: *Model, key: zooi.Key, size: zooi.Size) !Action {
     model.clearStatusMessage();
     const visible = readerVisibleRows(size);
-    const total = model.reader_lines.items.len;
+    const total = model.reader.lines.items.len;
     const max_offset = if (total > visible) total - visible else 0;
     const page_step = @max(@as(usize, 1), visible);
 
@@ -550,14 +700,18 @@ fn handleReaderKey(model: *Model, key: zooi.Key, size: zooi.Size) !Action {
             'k' => model.reader_offset -|= 1,
             'g' => model.reader_offset = 0,
             'G' => model.reader_offset = max_offset,
+            '?' => {
+                model.return_mode = .reader;
+                model.mode = .help;
+            },
             's' => {
-                if (model.reader_item_idx != null) {
+                if (model.reader.item_idx != null) {
                     model.return_mode = .reader;
                     model.mode = .pick_status;
                 }
             },
             'd' => {
-                if (model.reader_item_idx != null) {
+                if (model.reader.item_idx != null) {
                     model.return_mode = .reader;
                     model.mode = .confirm_delete;
                 }
@@ -615,54 +769,318 @@ fn handlePickStatusKey(model: *Model, key: zooi.Key) !Action {
     return .none;
 }
 
+// ---------------------------------------------------------------------------
+// Markdown pre-processor & inline renderer
+// ---------------------------------------------------------------------------
+
+fn isHorizontalRuleLine(trimmed: []const u8) bool {
+    if (trimmed.len < 3) return false;
+    const ch = trimmed[0];
+    if (ch != '-' and ch != '*' and ch != '_') return false;
+    var count: usize = 0;
+    for (trimmed) |c| {
+        if (c == ch) {
+            count += 1;
+        } else if (c != ' ' and c != '\t') {
+            return false;
+        }
+    }
+    return count >= 3;
+}
+
+fn buildMarkdownLines(gpa: Allocator, body: []const u8, wrap_cols: u16, out: *std.ArrayList(MdLine)) !void {
+    var in_code = false;
+    var pos: usize = 0;
+
+    while (pos <= body.len) {
+        const line_start = pos;
+        const nl = std.mem.indexOfScalarPos(u8, body, pos, '\n');
+        var line_end = nl orelse body.len;
+        if (line_end > line_start and body[line_end - 1] == '\r') {
+            line_end -= 1;
+        }
+        const raw = body[line_start..line_end];
+        const trimmed = std.mem.trim(u8, raw, " \t");
+
+        if (std.mem.startsWith(u8, trimmed, "```")) {
+            in_code = !in_code;
+            // Emit opening fence only if it has a language label; skip bare closing fences for cleanliness
+            if (in_code and trimmed.len > 3) {
+                const label_off = line_start + (std.mem.indexOf(u8, raw, "```") orelse 0) + 3;
+                try out.append(gpa, .{ .start = label_off, .end = line_end, .kind = .code_fence });
+            } else if (!in_code) {
+                try out.append(gpa, .{ .start = line_start, .end = line_start, .kind = .blank });
+            }
+        } else if (in_code) {
+            const code_cols: u16 = if (wrap_cols > 3) wrap_cols - 3 else 1;
+            if (raw.len == 0) {
+                try out.append(gpa, .{ .start = line_start, .end = line_start, .kind = .code });
+            } else {
+                var iter = try zooi.wrap.iterator(raw, code_cols, .cell);
+                while (iter.next()) |frag| {
+                    try out.append(gpa, .{
+                        .start = line_start + frag.start,
+                        .end = line_start + frag.end,
+                        .kind = .code,
+                        .replacement = frag.kind == .replacement,
+                    });
+                }
+            }
+        } else if (trimmed.len == 0) {
+            try out.append(gpa, .{ .start = line_start, .end = line_start, .kind = .blank });
+        } else if (isHorizontalRuleLine(trimmed)) {
+            try out.append(gpa, .{ .start = line_start, .end = line_end, .kind = .rule });
+        } else if (std.mem.startsWith(u8, trimmed, "### ")) {
+            const text_start = line_start + (std.mem.indexOf(u8, raw, "### ") orelse 0) + 4;
+            try appendWrappedKind(gpa, body, text_start, line_end, wrap_cols, .h3, .h3, 0, out);
+        } else if (std.mem.startsWith(u8, trimmed, "## ")) {
+            const text_start = line_start + (std.mem.indexOf(u8, raw, "## ") orelse 0) + 3;
+            try appendWrappedKind(gpa, body, text_start, line_end, wrap_cols, .h2, .h2, 0, out);
+        } else if (std.mem.startsWith(u8, trimmed, "# ")) {
+            const text_start = line_start + (std.mem.indexOf(u8, raw, "# ") orelse 0) + 2;
+            try appendWrappedKind(gpa, body, text_start, line_end, wrap_cols, .h1, .h1, 0, out);
+        } else if (std.mem.startsWith(u8, trimmed, "> ")) {
+            const text_start = line_start + (std.mem.indexOf(u8, raw, "> ") orelse 0) + 2;
+            const q_cols: u16 = if (wrap_cols > 3) wrap_cols - 3 else 1;
+            try appendWrappedKind(gpa, body, text_start, line_end, q_cols, .quote, .quote, 0, out);
+        } else if (std.mem.startsWith(u8, trimmed, "- ") or std.mem.startsWith(u8, trimmed, "* ")) {
+            var leading: usize = 0;
+            while (leading < raw.len and (raw[leading] == ' ' or raw[leading] == '\t')) : (leading += 1) {}
+            const indent_u8: u8 = @intCast(@min(leading, 8));
+            const text_start = line_start + leading + 2;
+            const b_cols: u16 = if (wrap_cols > indent_u8 + 3) wrap_cols - indent_u8 - 3 else 1;
+            try appendWrappedKind(gpa, body, text_start, line_end, b_cols, .bullet, .bullet_cont, indent_u8, out);
+        } else {
+            try appendWrappedKind(gpa, body, line_start, line_end, wrap_cols, .paragraph, .paragraph, 0, out);
+        }
+
+        if (nl) |idx| {
+            pos = idx + 1;
+            if (pos == body.len) break;
+        } else {
+            break;
+        }
+    }
+}
+
+fn appendWrappedKind(
+    gpa: Allocator,
+    body: []const u8,
+    start: usize,
+    end: usize,
+    wrap_cols: u16,
+    first_kind: LineKind,
+    cont_kind: LineKind,
+    indent: u8,
+    out: *std.ArrayList(MdLine),
+) !void {
+    const slice = body[start..end];
+    if (slice.len == 0) {
+        try out.append(gpa, .{ .start = start, .end = start, .kind = first_kind, .indent = indent });
+        return;
+    }
+    var iter = try zooi.wrap.iterator(slice, wrap_cols, .word);
+    var first = true;
+    while (iter.next()) |frag| {
+        try out.append(gpa, .{
+            .start = start + frag.start,
+            .end = start + frag.end,
+            .kind = if (first) first_kind else cont_kind,
+            .indent = indent,
+            .replacement = frag.kind == .replacement,
+        });
+        first = false;
+    }
+}
+
+fn writeInlineMarkdown(screen: *zooi.Screen, text: []const u8, base: zooi.Style, max_cols: usize) void {
+    var i: usize = 0;
+    var used: usize = 0;
+
+    while (i < text.len and used < max_cols) {
+        // Inline code: `...`
+        if (text[i] == '`') {
+            if (std.mem.indexOfScalarPos(u8, text, i + 1, '`')) |close| {
+                const inner = text[i + 1 .. close];
+                if (inner.len > 0) {
+                    used += writeClipped(screen, inner, Palette.code_inline, max_cols - used);
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        // Bold: **...**
+        if (i + 3 < text.len and text[i] == '*' and text[i + 1] == '*') {
+            if (std.mem.indexOfPos(u8, text, i + 2, "**")) |close| {
+                const inner = text[i + 2 .. close];
+                if (inner.len > 0) {
+                    var bold_st = base;
+                    bold_st.bold = true;
+                    used += writeClipped(screen, inner, bold_st, max_cols - used);
+                    i = close + 2;
+                    continue;
+                }
+            }
+        }
+        // Markdown link: [label](url)
+        if (text[i] == '[') {
+            if (std.mem.indexOfPos(u8, text, i + 1, "](")) |mid| {
+                if (std.mem.indexOfScalarPos(u8, text, mid + 2, ')')) |close| {
+                    const label = text[i + 1 .. mid];
+                    if (label.len > 0) {
+                        used += writeClipped(screen, label, Palette.link_text, max_cols - used);
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        // Italic: *...* (not followed by space)
+        if (text[i] == '*' and i + 2 < text.len and text[i + 1] != ' ' and text[i + 1] != '*') {
+            if (std.mem.indexOfScalarPos(u8, text, i + 1, '*')) |close| {
+                const inner = text[i + 1 .. close];
+                if (inner.len > 0 and inner[inner.len - 1] != ' ') {
+                    var it_st = base;
+                    it_st.italic = true;
+                    used += writeClipped(screen, inner, it_st, max_cols - used);
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+
+        // Plain run until next potential marker
+        var next = i + 1;
+        while (next < text.len and text[next] != '`' and text[next] != '*' and text[next] != '[') : (next += 1) {}
+        used += writeClipped(screen, text[i..next], base, max_cols - used);
+        i = next;
+    }
+}
+
+fn renderMarkdownLine(screen: *zooi.Screen, row: u16, col: u16, max_cols: u16, body: []const u8, line: MdLine) void {
+    screen.move(row, col);
+    if (line.replacement) {
+        screen.writeStyled("?", Palette.dim);
+        return;
+    }
+    const slice = body[line.start..line.end];
+    switch (line.kind) {
+        .blank => {},
+        .rule => {
+            var c: u16 = 0;
+            const rule_w = @min(max_cols, 48);
+            while (c < rule_w) : (c += 1) screen.writeStyled("─", Palette.rule);
+        },
+        .h1 => {
+            _ = writeClipped(screen, slice, Palette.h1, max_cols);
+        },
+        .h2 => {
+            _ = writeClipped(screen, slice, Palette.h2, max_cols);
+        },
+        .h3 => {
+            _ = writeClipped(screen, slice, Palette.h3, max_cols);
+        },
+        .code_fence => {
+            screen.writeStyled("┌ ", Palette.rule);
+            _ = writeClipped(screen, slice, Palette.code_fence, if (max_cols > 2) max_cols - 2 else 0);
+        },
+        .code => {
+            screen.writeStyled("│ ", Palette.rule);
+            _ = writeClipped(screen, slice, Palette.code_block, if (max_cols > 2) max_cols - 2 else 0);
+        },
+        .quote => {
+            screen.writeStyled("▎ ", Palette.accent_soft);
+            writeInlineMarkdown(screen, slice, Palette.quote_text, if (max_cols > 2) max_cols - 2 else 0);
+        },
+        .bullet => {
+            var sp: u8 = 0;
+            while (sp < line.indent) : (sp += 1) screen.writeStyled(" ", .{});
+            screen.writeStyled("• ", Palette.accent_soft);
+            const used_prefix: usize = @as(usize, line.indent) + 2;
+            if (max_cols > used_prefix) {
+                writeInlineMarkdown(screen, slice, .{}, max_cols - used_prefix);
+            }
+        },
+        .bullet_cont => {
+            const used_prefix: usize = @as(usize, line.indent) + 2;
+            var sp: usize = 0;
+            while (sp < used_prefix) : (sp += 1) screen.writeStyled(" ", .{});
+            if (max_cols > used_prefix) {
+                writeInlineMarkdown(screen, slice, .{}, max_cols - used_prefix);
+            }
+        },
+        .paragraph => {
+            writeInlineMarkdown(screen, slice, .{}, max_cols);
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
 pub fn render(screen: *zooi.Screen, model: *const Model) void {
     screen.begin();
     const size = screen.size;
     if (size.rows == 0 or size.cols == 0) return;
 
-    if (size.rows < 6 or size.cols < 24) {
+    if (size.rows < 6 or size.cols < 28) {
         screen.move(0, 0);
-        screen.writeStyled("Terminal too small", .{ .dim = true });
+        screen.writeStyled("Terminal too small", Palette.dim);
         return;
     }
 
-    const in_reader = model.mode == .reader or
-        (model.return_mode == .reader and (model.mode == .confirm_delete or model.mode == .pick_status));
-
-    if (in_reader) {
+    if (model.isInReader()) {
         renderReader(screen, model);
     } else {
         renderList(screen, model);
     }
 
-    drawHorizontalRule(screen, size.rows - 2, size.cols);
+    drawHorizontalRule(screen, size.rows - 2, 0, size.cols);
     renderFooter(screen, model);
+
+    if (model.mode == .help) {
+        renderHelpOverlay(screen, size);
+    }
+}
+
+fn statusGlyph(entry: *const Entry) struct { glyph: []const u8, style: zooi.Style } {
+    if (std.mem.eql(u8, entry.status, "parked")) return .{ .glyph = "●", .style = .{ .fg = .{ .ansi = 3 }, .bold = true } };
+    if (std.mem.eql(u8, entry.status, "reference")) return .{ .glyph = "◆", .style = .{ .fg = .{ .ansi = 6 }, .bold = true } };
+    if (std.mem.eql(u8, entry.status, "abandoned")) return .{ .glyph = "○", .style = Palette.dim };
+    if (std.mem.eql(u8, entry.kind, "transcript")) return .{ .glyph = "≡", .style = .{ .fg = .{ .ansi = 5 } } };
+    return .{ .glyph = "·", .style = Palette.dim };
 }
 
 fn renderList(screen: *zooi.Screen, model: *const Model) void {
     const size = screen.size;
 
-    // Row 0: Header bar
+    // Row 0: Header bar with clean filter pills
     screen.move(0, 0);
-    screen.writeStyled(" stash-context", .{ .bold = true });
+    screen.writeStyled(" stash-ctx", Palette.accent);
 
-    var badge_buf: [128]u8 = undefined;
-    const pocket_label = model.activePocketName() orelse "all";
-    const pocket_str = std.fmt.bufPrint(&badge_buf, "  pocket:{s}", .{pocket_label}) catch "";
-    screen.writeStyled(pocket_str, if (model.pocket_index != null) .{ .fg = .{ .ansi = 6 }, .bold = true } else .{ .dim = true });
+    var pill_buf: [128]u8 = undefined;
+    if (model.activePocketName()) |pname| {
+        const s = std.fmt.bufPrint(&pill_buf, "  [{s}]", .{pname}) catch "";
+        screen.writeStyled(s, Palette.pill_active);
+    } else {
+        screen.writeStyled("  [all]", Palette.dim);
+    }
 
-    var kind_buf: [64]u8 = undefined;
-    const kind_str = std.fmt.bufPrint(&kind_buf, "  kind:{s}", .{model.kind_filter.label()}) catch "";
-    screen.writeStyled(kind_str, if (model.kind_filter != .all) .{ .fg = .{ .ansi = 3 } } else .{ .dim = true });
+    switch (model.kind_filter) {
+        .context => screen.writeStyled("  context", Palette.pill_kind_ctx),
+        .transcript => screen.writeStyled("  transcript", Palette.pill_kind_tr),
+        .all => screen.writeStyled("  all", Palette.dim),
+    }
 
     if (model.status_filter != .all) {
         var st_buf: [64]u8 = undefined;
-        const st_str = std.fmt.bufPrint(&st_buf, "  status:{s}", .{model.status_filter.label()}) catch "";
-        screen.writeStyled(st_str, .{ .fg = .{ .ansi = 5 } });
+        const st_str = std.fmt.bufPrint(&st_buf, "  · {s}", .{model.status_filter.label()}) catch "";
+        screen.writeStyled(st_str, Palette.pill_status);
     }
 
     if (model.query.items.len > 0) {
-        screen.writeStyled("  /", .{ .fg = .{ .ansi = 2 }, .bold = true });
+        screen.writeStyled("  /", Palette.query_style);
         screen.writeStyled(model.query.items, .{ .fg = .{ .ansi = 2 } });
     }
 
@@ -679,9 +1097,9 @@ fn renderList(screen: *zooi.Screen, model: *const Model) void {
 
     var count_buf: [96]u8 = undefined;
     const count_str = if (model.filtered.items.len == model.items.items.len)
-        std.fmt.bufPrint(&count_buf, "{d} items · {s} ", .{ model.items.items.len, total_size_str }) catch ""
+        std.fmt.bufPrint(&count_buf, "{d} · {s} ", .{ model.items.items.len, total_size_str }) catch ""
     else
-        std.fmt.bufPrint(&count_buf, "{d}/{d} items · {s}/{s} ", .{
+        std.fmt.bufPrint(&count_buf, "{d}/{d} · {s}/{s} ", .{
             model.filtered.items.len,
             model.items.items.len,
             filtered_size_str,
@@ -690,163 +1108,288 @@ fn renderList(screen: *zooi.Screen, model: *const Model) void {
     const count_w = zooi.displayWidth(count_str);
     if (count_w < size.cols) {
         screen.move(0, @intCast(size.cols - count_w));
-        screen.writeStyled(count_str, .{ .dim = true });
+        screen.writeStyled(count_str, Palette.dim);
     }
 
     // Row 1: Rule
-    drawHorizontalRule(screen, 1, size.cols);
+    drawHorizontalRule(screen, 1, 0, size.cols);
 
-    // Compute responsive column widths
-    const show_size = size.cols >= 50;
-    const show_pocket = model.pocket_index == null and size.cols >= 66;
-    const show_agent = size.cols >= 82;
-    const id_w: usize = 8;
-    const age_w: usize = 5;
-    const size_w: usize = if (show_size) 6 else 0;
-    const pocket_w: usize = if (show_pocket) 12 else 0;
-    const status_w: usize = 9;
-    const agent_w: usize = if (show_agent) 10 else 0;
+    const has_split = splitPreviewActive(model, size);
+    const list_w: u16 = if (has_split) splitLeftWidth(size.cols) else size.cols;
 
-    // Row 2: Column headers
-    screen.move(2, 0);
-    const hdr_style: zooi.Style = .{ .dim = true, .bold = true };
-    screen.writeStyled("   ", hdr_style);
-    writePadded(screen, "ID", id_w, hdr_style);
-    screen.writeStyled("  ", hdr_style);
-    writePadded(screen, "AGE", age_w, hdr_style);
-    if (show_size) {
-        screen.writeStyled("  ", hdr_style);
-        writeRightAligned(screen, "SIZE", size_w, hdr_style);
-    }
-    if (show_pocket) {
-        screen.writeStyled("  ", hdr_style);
-        writePadded(screen, "POCKET", pocket_w, hdr_style);
-    }
-    screen.writeStyled("  ", hdr_style);
-    writePadded(screen, "STATUS", status_w, hdr_style);
-    screen.writeStyled("  ", hdr_style);
-
-    var fixed_cols: usize = 3 + id_w + 2 + age_w + 2 + status_w + 2;
-    if (show_size) fixed_cols += 2 + size_w;
-    if (show_pocket) fixed_cols += 2 + pocket_w;
-    if (show_agent) fixed_cols += 2 + agent_w + 1;
-    const name_w: usize = if (size.cols > fixed_cols + 4) size.cols - fixed_cols else 8;
-
-    writePadded(screen, "NAME", name_w, hdr_style);
-    if (show_agent) {
-        screen.writeStyled("  ", hdr_style);
-        writePadded(screen, "AGENT", agent_w, hdr_style);
-    }
-
-    // Rows 3 .. size.rows - 3: List items
-    const visible = listVisibleRows(size);
+    // Empty state
+    const visible_items = listVisibleRows(size);
     if (model.filtered.items.len == 0) {
-        if (visible > 0) {
-            screen.move(4, 3);
+        if (size.rows > 6) {
+            screen.move(3, 2);
             if (model.items.items.len == 0) {
-                screen.writeStyled("No stashed items found.", .{ .dim = true });
+                screen.writeStyled("No stashed items found.", Palette.dim);
             } else {
-                screen.writeStyled("No items match the current filters.", .{ .dim = true });
+                screen.writeStyled("No items match the current filters.", Palette.dim);
             }
+        }
+        if (has_split) {
+            drawVerticalRule(screen, list_w, 2, size.rows - 2);
         }
         return;
     }
 
-    const range = model.list_view.visibleRange(model.filtered.items.len, visible);
-    var row: u16 = 3;
+    // 2-line cards in the list pane
+    const pitch = cardPitch(size);
+    const range = model.list_view.visibleRange(model.filtered.items.len, visible_items);
+    const show_pocket_in_card = model.pocket_index == null;
+    const content_bottom: u16 = size.rows - 2;
+
+    var row: u16 = 2;
     for (range.start..range.end) |filtered_pos| {
+        if (row + 1 >= content_bottom) break;
         const entry = &model.items.items[model.filtered.items[filtered_pos]];
         const selected = filtered_pos == model.list_view.cursor;
-        const base_style: zooi.Style = if (selected) .{ .reverse = true } else .{};
-        const status_style = styleForStatus(entry.status, selected);
-        const dim_style: zooi.Style = if (selected) .{ .reverse = true } else .{ .dim = true };
+        renderCard(screen, row, list_w, entry, selected, show_pocket_in_card);
+        row += @intCast(pitch);
+    }
 
-        screen.move(row, 0);
-        if (selected) {
-            screen.writeStyled(" > ", .{ .reverse = true, .bold = true });
-        } else {
-            screen.writeStyled("   ", .{});
+    // Thin scrollbar on list pane if scrollable and not split
+    if (!has_split and model.filtered.items.len > visible_items) {
+        drawScrollbar(screen, size.cols - 1, 2, content_bottom - 2, model.list_view.offset, visible_items, model.filtered.items.len);
+    }
+
+    // Right-hand live split preview pane on wide terminals
+    if (has_split) {
+        drawVerticalRule(screen, list_w, 2, content_bottom);
+        renderPreviewPane(screen, model, list_w + 1, size.cols - list_w - 1, 2, content_bottom);
+    }
+}
+
+fn renderCard(
+    screen: *zooi.Screen,
+    row: u16,
+    width: u16,
+    entry: *const Entry,
+    selected: bool,
+    show_pocket: bool,
+) void {
+    const glyph = statusGlyph(entry);
+    const is_abandoned = std.mem.eql(u8, entry.status, "abandoned");
+
+    // --- Line 1: [rail] [glyph] [title] ... [age · size] ---
+    screen.move(row, 0);
+    if (selected) {
+        screen.writeStyled("▎ ", Palette.accent);
+    } else {
+        screen.writeStyled("  ", .{});
+    }
+    screen.writeStyled(glyph.glyph, glyph.style);
+    screen.writeStyled(" ", .{});
+
+    var size_buf: [16]u8 = undefined;
+    var right_buf: [48]u8 = undefined;
+    const right_str = std.fmt.bufPrint(&right_buf, "{s} · {s}", .{
+        entry.age,
+        formatHumanSize(&size_buf, entry.size),
+    }) catch "";
+    const right_w = zooi.displayWidth(right_str);
+
+    const prefix_w: usize = 4; // "▎ ● "
+    const right_reserve: usize = right_w + 3; // 2 space gap + 1 right margin
+    const title_w: usize = if (width > prefix_w + right_reserve + 4)
+        width - prefix_w - right_reserve
+    else if (width > prefix_w + 2)
+        width - prefix_w - 2
+    else
+        4;
+
+    const title_style: zooi.Style = if (selected)
+        Palette.title_selected
+    else if (is_abandoned)
+        Palette.dim
+    else
+        Palette.title_normal;
+    writePadded(screen, entry.displayName(), title_w, title_style);
+
+    if (width > prefix_w + title_w + right_w + 1) {
+        const right_col: u16 = @intCast(width - right_w - 1);
+        screen.move(row, right_col);
+        screen.writeStyled(right_str, if (selected) .{} else Palette.dim);
+    }
+
+    // --- Line 2: [rail]   [shortId] · [pocket] · [agent] · [preview] ---
+    screen.move(row + 1, 0);
+    if (selected) {
+        screen.writeStyled("▎ ", Palette.accent);
+    } else {
+        screen.writeStyled("  ", .{});
+    }
+    screen.writeStyled("  ", .{}); // align under title
+
+    const meta_avail: usize = if (width > 5) width - 5 else 0;
+    var used: usize = 0;
+
+    // Short ID
+    used += writeClipped(screen, entry.shortId(), if (selected) Palette.id_selected else Palette.id_style, meta_avail -| used);
+
+    // Pocket (when viewing all pockets)
+    if (show_pocket and entry.pocket.len > 0 and used + 4 < meta_avail) {
+        used += writeClipped(screen, " · ", Palette.dim, meta_avail -| used);
+        used += writeClipped(screen, entry.pocket, if (selected) Palette.accent_soft else Palette.dim, meta_avail -| used);
+    }
+
+    // Agent
+    if (entry.agent.len > 0 and used + 4 < meta_avail) {
+        used += writeClipped(screen, " · ", Palette.dim, meta_avail -| used);
+        used += writeClipped(screen, entry.agent, Palette.dim, meta_avail -| used);
+    }
+
+    // Preview snippet (skip if identical to displayName)
+    if (entry.preview.len > 0 and !std.mem.eql(u8, entry.preview, entry.displayName()) and used + 6 < meta_avail) {
+        used += writeClipped(screen, " · ", Palette.dim, meta_avail -| used);
+        writeTruncated(screen, entry.preview, meta_avail -| used, Palette.dim_italic);
+    }
+}
+
+fn renderPreviewPane(
+    screen: *zooi.Screen,
+    model: *const Model,
+    start_col: u16,
+    pane_w: u16,
+    top_row: u16,
+    bottom_row: u16,
+) void {
+    const entry = model.selectedEntry() orelse return;
+    if (pane_w < 12 or bottom_row <= top_row + 3) return;
+
+    const pad_col = start_col + 2;
+    const inner_w: u16 = if (pane_w > 4) pane_w - 4 else 8;
+    const glyph = statusGlyph(entry);
+
+    // Preview header: glyph + displayName
+    screen.move(top_row, pad_col);
+    screen.writeStyled(glyph.glyph, glyph.style);
+    screen.writeStyled(" ", .{});
+    writeTruncated(screen, entry.displayName(), if (inner_w > 2) inner_w - 2 else 4, Palette.title_selected);
+
+    // Preview metadata subtitle
+    renderMetaSubtitle(screen, top_row + 1, pad_col, inner_w, entry);
+
+    // Thin divider inside preview pane
+    drawHorizontalRule(screen, top_row + 2, pad_col, inner_w);
+
+    const body_top = top_row + 3;
+    const body_rows: usize = bottom_row - body_top;
+    if (body_rows == 0) return;
+
+    const sel_idx = model.selectedItemIndex() orelse return;
+    if (model.preview.item_idx != sel_idx) {
+        screen.move(body_top, pad_col);
+        screen.writeStyled("Loading preview…", Palette.dim_italic);
+        return;
+    }
+
+    const total = model.preview.lines.items.len;
+    if (total == 0) {
+        screen.move(body_top, pad_col);
+        screen.writeStyled("(empty entry)", Palette.dim_italic);
+        return;
+    }
+
+    const draw_count = @min(body_rows, total);
+    const wrap_w = @min(inner_w, max_editorial_width);
+    for (0..draw_count) |i| {
+        renderMarkdownLine(screen, body_top + @as(u16, @intCast(i)), pad_col, wrap_w, model.preview.body, model.preview.lines.items[i]);
+    }
+
+    if (total > body_rows and bottom_row > body_top) {
+        // Subtle indicator on the bottom-right of preview pane
+        const more = total - body_rows;
+        var more_buf: [48]u8 = undefined;
+        const more_str = std.fmt.bufPrint(&more_buf, " +{d} lines · Enter to read ", .{more}) catch "";
+        const more_w = zooi.displayWidth(more_str);
+        if (more_w < pane_w) {
+            screen.move(bottom_row - 1, @intCast(start_col + pane_w - more_w));
+            screen.writeStyled(more_str, Palette.dim_italic);
         }
-        writePadded(screen, entry.shortId(), id_w, if (selected) .{ .reverse = true, .bold = true } else .{ .fg = .{ .ansi = 3 } });
-        screen.writeStyled("  ", base_style);
-        writePadded(screen, entry.age, age_w, dim_style);
-        if (show_size) {
-            var entry_size_buf: [16]u8 = undefined;
-            const entry_size_str = formatHumanSize(&entry_size_buf, entry.size);
-            screen.writeStyled("  ", base_style);
-            writeRightAligned(screen, entry_size_str, size_w, dim_style);
-        }
-        if (show_pocket) {
-            screen.writeStyled("  ", base_style);
-            writePadded(screen, if (entry.pocket.len > 0) entry.pocket else "-", pocket_w, base_style);
-        }
-        screen.writeStyled("  ", base_style);
-        const st_label = if (entry.status.len > 0) entry.status else entry.kind;
-        writePadded(screen, if (st_label.len > 0) st_label else "-", status_w, status_style);
-        screen.writeStyled("  ", base_style);
-        writePadded(screen, entry.displayName(), name_w, base_style);
-        if (show_agent) {
-            screen.writeStyled("  ", base_style);
-            writePadded(screen, if (entry.agent.len > 0) entry.agent else "-", agent_w, dim_style);
-        }
-        if (selected) {
-            screen.fillToEndOfLine(base_style);
-        }
-        row += 1;
+    }
+}
+
+fn renderMetaSubtitle(screen: *zooi.Screen, row: u16, col: u16, max_w: usize, entry: *const Entry) void {
+    screen.move(row, col);
+    var used: usize = 0;
+
+    used += writeClipped(screen, entry.shortId(), Palette.id_style, max_w -| used);
+    if (entry.pocket.len > 0 and used + 4 < max_w) {
+        used += writeClipped(screen, " · ", Palette.dim, max_w -| used);
+        used += writeClipped(screen, entry.pocket, Palette.accent_soft, max_w -| used);
+    }
+    const status_or_kind = if (entry.status.len > 0) entry.status else entry.kind;
+    if (status_or_kind.len > 0 and used + 4 < max_w) {
+        used += writeClipped(screen, " · ", Palette.dim, max_w -| used);
+        used += writeClipped(screen, status_or_kind, statusGlyph(entry).style, max_w -| used);
+    }
+    if (entry.agent.len > 0 and used + 4 < max_w) {
+        used += writeClipped(screen, " · ", Palette.dim, max_w -| used);
+        used += writeClipped(screen, entry.agent, Palette.dim, max_w -| used);
+    }
+    var size_buf: [16]u8 = undefined;
+    const size_str = formatHumanSize(&size_buf, entry.size);
+    if (used + 4 < max_w) {
+        used += writeClipped(screen, " · ", Palette.dim, max_w -| used);
+        used += writeClipped(screen, size_str, Palette.dim, max_w -| used);
+    }
+    if (entry.age.len > 0 and used + 4 < max_w) {
+        used += writeClipped(screen, " · ", Palette.dim, max_w -| used);
+        _ = writeClipped(screen, entry.age, Palette.dim, max_w -| used);
     }
 }
 
 fn renderReader(screen: *zooi.Screen, model: *const Model) void {
     const size = screen.size;
     const entry = model.selectedEntry() orelse return;
+    const content_w = readerContentWidth(size.cols);
+    const margin = readerLeftMargin(size.cols, content_w);
+    const glyph = statusGlyph(entry);
 
-    // Row 0: Title bar
-    screen.move(0, 0);
+    // Row 0: Title bar (aligned with editorial margin)
+    screen.move(0, margin);
+    screen.writeStyled(glyph.glyph, glyph.style);
     screen.writeStyled(" ", .{});
-    screen.writeStyled(entry.shortId(), .{ .fg = .{ .ansi = 3 }, .bold = true });
-    screen.writeStyled(" · ", .{ .dim = true });
-    screen.writeStyled(entry.displayName(), .{ .bold = true });
 
     const visible = readerVisibleRows(size);
-    const total = model.reader_lines.items.len;
+    const total = model.reader.lines.items.len;
     var pos_buf: [64]u8 = undefined;
     const pos_str = if (total == 0)
-        "empty "
-    else
-        std.fmt.bufPrint(&pos_buf, "L{d}-{d}/{d} ", .{
+        "empty"
+    else if (total <= visible)
+        std.fmt.bufPrint(&pos_buf, "{d} lines", .{total}) catch ""
+    else blk: {
+        const bottom_line = @min(model.reader_offset + visible, total);
+        const pct = (bottom_line * 100) / total;
+        break :blk std.fmt.bufPrint(&pos_buf, "L{d}-{d}/{d} ({d}%)", .{
             model.reader_offset + 1,
-            @min(model.reader_offset + visible, total),
+            bottom_line,
             total,
+            pct,
         }) catch "";
+    };
     const pos_w = zooi.displayWidth(pos_str);
-    if (pos_w < size.cols) {
-        screen.move(0, @intCast(size.cols - pos_w));
-        screen.writeStyled(pos_str, .{ .dim = true });
+    const title_max: usize = if (content_w > pos_w + 4) content_w - pos_w - 4 else content_w;
+    writeTruncated(screen, entry.displayName(), title_max, Palette.title_selected);
+
+    if (margin + content_w <= size.cols and pos_w < content_w) {
+        screen.move(0, @intCast(margin + content_w - pos_w));
+        screen.writeStyled(pos_str, Palette.dim);
     }
 
-    // Row 1: Metadata strip
-    screen.move(1, 0);
-    var entry_size_buf: [16]u8 = undefined;
-    const entry_size_str = formatHumanSize(&entry_size_buf, entry.size);
-    var meta_buf: [256]u8 = undefined;
-    const meta_str = std.fmt.bufPrint(&meta_buf, " pocket:{s}  kind:{s}  status:{s}  size:{s}  agent:{s}  saved:{s}", .{
-        if (entry.pocket.len > 0) entry.pocket else "-",
-        if (entry.kind.len > 0) entry.kind else "-",
-        if (entry.status.len > 0) entry.status else "-",
-        entry_size_str,
-        if (entry.agent.len > 0) entry.agent else "-",
-        if (entry.ts.len > 0) entry.ts else "-",
-    }) catch "";
-    screen.writeStyled(meta_str, .{ .dim = true });
+    // Row 1: Clean dot-separated metadata subtitle
+    renderMetaSubtitle(screen, 1, margin + 2, if (content_w > 2) content_w - 2 else content_w, entry);
 
     // Row 2: Rule
-    drawHorizontalRule(screen, 2, size.cols);
+    drawHorizontalRule(screen, 2, 0, size.cols);
 
-    // Rows 3 .. size.rows - 3: Wrapped body
+    // Rows 3 .. size.rows - 3: Rendered Markdown body
     if (total == 0) {
         if (visible > 0) {
-            screen.move(3, 1);
-            screen.writeStyled("(empty entry)", .{ .dim = true });
+            screen.move(3, margin);
+            screen.writeStyled("(empty entry)", Palette.dim_italic);
         }
         return;
     }
@@ -854,25 +1397,82 @@ fn renderReader(screen: *zooi.Screen, model: *const Model) void {
     const end = @min(model.reader_offset + visible, total);
     var row: u16 = 3;
     for (model.reader_offset..end) |line_idx| {
-        const line = model.reader_lines.items[line_idx];
-        screen.move(row, 1);
-        if (line.replacement) {
-            screen.writeStyled("?", .{});
-        } else {
-            const slice = model.reader_body[line.start..line.end];
-            if (std.mem.startsWith(u8, slice, "#")) {
-                screen.writeStyled(slice, .{ .bold = true, .fg = .{ .ansi = 6 } });
-            } else {
-                screen.writeStyled(slice, .{});
-            }
-        }
+        renderMarkdownLine(screen, row, margin, content_w, model.reader.body, model.reader.lines.items[line_idx]);
         row += 1;
     }
 
-    if (model.reader_truncated and end == total and row < size.rows - 2) {
-        screen.move(row, 1);
-        screen.writeStyled("[truncated at 4 MiB]", .{ .dim = true, .italic = true });
+    if (model.reader.truncated and end == total and row < size.rows - 2) {
+        screen.move(row, margin);
+        screen.writeStyled("[truncated at 4 MiB]", Palette.dim_italic);
     }
+
+    if (total > visible) {
+        drawScrollbar(screen, size.cols - 1, 3, visible, model.reader_offset, visible, total);
+    }
+}
+
+fn renderHelpOverlay(screen: *zooi.Screen, size: zooi.Size) void {
+    const HelpRow = struct { key: []const u8, desc: []const u8 };
+    const rows = [_]HelpRow{
+        .{ .key = "↑↓ / j k", .desc = "Move / scroll" },
+        .{ .key = "Enter / →", .desc = "Open full-screen reader" },
+        .{ .key = "Esc / ←", .desc = "Back / clear search" },
+        .{ .key = "/", .desc = "Filter by keyword" },
+        .{ .key = "p", .desc = "Cycle pocket filter" },
+        .{ .key = "t", .desc = "Cycle kind (context / transcript / all)" },
+        .{ .key = "f", .desc = "Cycle status filter" },
+        .{ .key = "v", .desc = "Toggle split preview (>= 100 cols)" },
+        .{ .key = "s", .desc = "Change entry status" },
+        .{ .key = "d", .desc = "Delete entry (with confirmation)" },
+        .{ .key = "c", .desc = "Print short ID and exit" },
+        .{ .key = "g / G", .desc = "Jump to top / bottom" },
+        .{ .key = "q / ?", .desc = "Quit / close help" },
+    };
+
+    const box_w: u16 = @min(@as(u16, 54), if (size.cols > 4) size.cols - 4 else size.cols);
+    const box_h: u16 = @min(@as(u16, rows.len + 4), if (size.rows > 2) size.rows - 2 else size.rows);
+    if (box_w < 24 or box_h < 6) return;
+
+    const left: u16 = (size.cols - box_w) / 2;
+    const top: u16 = (size.rows - box_h) / 2;
+    const inner_w: usize = box_w - 2;
+
+    // Top border
+    screen.move(top, left);
+    screen.writeStyled("╭", Palette.accent);
+    screen.writeStyled(" Keybindings ", Palette.accent);
+    var c: usize = 13;
+    while (c < inner_w) : (c += 1) screen.writeStyled("─", Palette.rule);
+    screen.writeStyled("╮", Palette.accent);
+
+    // Content rows
+    const max_items = @min(rows.len, box_h - 3);
+    for (0..max_items) |idx| {
+        const r = top + 1 + @as(u16, @intCast(idx));
+        screen.move(r, left);
+        screen.writeStyled("│", Palette.rule);
+        screen.writeStyled(" ", .{});
+        writePadded(screen, rows[idx].key, 11, Palette.accent);
+        screen.writeStyled(" ", .{});
+        writePadded(screen, rows[idx].desc, if (inner_w > 13) inner_w - 13 else 1, .{});
+        screen.writeStyled("│", Palette.rule);
+    }
+
+    // Footer hint line inside box
+    if (box_h >= rows.len + 4) {
+        const r = top + box_h - 2;
+        screen.move(r, left);
+        screen.writeStyled("│", Palette.rule);
+        writePadded(screen, " Press any key to close", inner_w, Palette.dim_italic);
+        screen.writeStyled("│", Palette.rule);
+    }
+
+    // Bottom border
+    screen.move(top + box_h - 1, left);
+    screen.writeStyled("╰", Palette.rule);
+    c = 0;
+    while (c < inner_w) : (c += 1) screen.writeStyled("─", Palette.rule);
+    screen.writeStyled("╯", Palette.rule);
 }
 
 const KeyHint = struct {
@@ -881,45 +1481,41 @@ const KeyHint = struct {
 };
 
 const list_hints = [_]KeyHint{
-    .{ .key = "↑↓", .label = "move" },
-    .{ .key = "Enter/→", .label = "read" },
+    .{ .key = "⏎", .label = "read" },
     .{ .key = "/", .label = "search" },
     .{ .key = "p", .label = "pocket" },
     .{ .key = "t", .label = "kind" },
     .{ .key = "f", .label = "filter" },
     .{ .key = "s", .label = "status" },
     .{ .key = "d", .label = "delete" },
-    .{ .key = "c", .label = "print id" },
+    .{ .key = "?", .label = "help" },
     .{ .key = "q", .label = "quit" },
 };
 
 const reader_hints = [_]KeyHint{
     .{ .key = "↑↓", .label = "scroll" },
     .{ .key = "PgUp/Dn", .label = "page" },
-    .{ .key = "g/G", .label = "top/end" },
     .{ .key = "s", .label = "status" },
     .{ .key = "d", .label = "delete" },
     .{ .key = "c", .label = "print id" },
-    .{ .key = "Esc/←", .label = "back" },
+    .{ .key = "?", .label = "help" },
+    .{ .key = "Esc", .label = "back" },
 };
 
 fn drawHintBar(screen: *zooi.Screen, row: u16, cols: u16, hints: []const KeyHint) void {
-    const key_style: zooi.Style = .{ .fg = .{ .ansi = 6 }, .bold = true };
-    const label_style: zooi.Style = .{ .dim = true };
-
     screen.move(row, 0);
     screen.writeStyled(" ", .{});
     var used: usize = 1;
 
     for (hints, 0..) |hint, idx| {
-        const sep_w: usize = if (idx == 0) 0 else 2;
+        const sep_w: usize = if (idx == 0) 0 else 3; // " · "
         const item_w = sep_w + zooi.displayWidth(hint.key) + 1 + zooi.displayWidth(hint.label);
         if (used + item_w > cols) break;
 
-        if (idx > 0) screen.writeStyled("  ", .{});
-        screen.writeStyled(hint.key, key_style);
+        if (idx > 0) screen.writeStyled(" · ", Palette.dim);
+        screen.writeStyled(hint.key, Palette.accent);
         screen.writeStyled(" ", .{});
-        screen.writeStyled(hint.label, label_style);
+        screen.writeStyled(hint.label, Palette.dim);
         used += item_w;
     }
 }
@@ -931,61 +1527,71 @@ fn renderFooter(screen: *zooi.Screen, model: *const Model) void {
 
     switch (model.mode) {
         .search => {
-            screen.writeStyled(" /", .{ .bold = true, .fg = .{ .ansi = 2 } });
+            screen.writeStyled(" /", Palette.query_style);
             screen.writeStyled(model.query.items, .{});
             const query_end = 2 + zooi.displayWidth(model.query.items);
-            const right_hint = "Enter apply  Esc clear ";
+            const right_hint = "Enter apply · Esc clear ";
             const right_w = zooi.displayWidth(right_hint);
             if (query_end + 3 + right_w <= size.cols) {
                 screen.move(footer_row, @intCast(size.cols - right_w));
-                screen.writeStyled("Enter", .{ .fg = .{ .ansi = 6 }, .bold = true });
-                screen.writeStyled(" apply  ", .{ .dim = true });
-                screen.writeStyled("Esc", .{ .fg = .{ .ansi = 6 }, .bold = true });
-                screen.writeStyled(" clear ", .{ .dim = true });
+                screen.writeStyled("Enter", Palette.accent);
+                screen.writeStyled(" apply · ", Palette.dim);
+                screen.writeStyled("Esc", Palette.accent);
+                screen.writeStyled(" clear ", Palette.dim);
             }
             const cursor_col: u16 = @intCast(@min(query_end, size.cols - 1));
             screen.showCursor(footer_row, cursor_col);
         },
         .confirm_delete => {
             if (model.selectedEntry()) |entry| {
-                screen.writeStyled(" Delete ", .{ .fg = .{ .ansi = 1 }, .bold = true });
-                screen.writeStyled(entry.shortId(), .{ .fg = .{ .ansi = 3 }, .bold = true });
+                screen.writeStyled(" Delete ", Palette.err_style);
+                screen.writeStyled(entry.shortId(), Palette.id_selected);
                 var name_buf: [128]u8 = undefined;
                 const name_part = std.fmt.bufPrint(&name_buf, " ({s})?  ", .{entry.displayName()}) catch "?  ";
                 screen.writeStyled(name_part, .{});
-                screen.writeStyled("y", .{ .fg = .{ .ansi = 1 }, .bold = true });
-                screen.writeStyled(" yes  ", .{ .dim = true });
-                screen.writeStyled("n", .{ .fg = .{ .ansi = 6 }, .bold = true });
-                screen.writeStyled(" no", .{ .dim = true });
+                screen.writeStyled("y", Palette.err_style);
+                screen.writeStyled(" yes · ", Palette.dim);
+                screen.writeStyled("n", Palette.accent);
+                screen.writeStyled(" no", Palette.dim);
             }
         },
         .pick_status => {
             if (model.selectedEntry()) |entry| {
                 screen.writeStyled(" Status ", .{ .bold = true });
-                screen.writeStyled(entry.shortId(), .{ .fg = .{ .ansi = 3 }, .bold = true });
-                screen.writeStyled(":  ", .{ .dim = true });
+                screen.writeStyled(entry.shortId(), Palette.id_selected);
+                screen.writeStyled("  ", .{});
                 screen.writeStyled("p", .{ .fg = .{ .ansi = 3 }, .bold = true });
-                screen.writeStyled(" parked  ", .{ .dim = true });
-                screen.writeStyled("r", .{ .fg = .{ .ansi = 6 }, .bold = true });
-                screen.writeStyled(" reference  ", .{ .dim = true });
+                screen.writeStyled(" ● parked · ", Palette.dim);
+                screen.writeStyled("r", Palette.accent);
+                screen.writeStyled(" ◆ reference · ", Palette.dim);
                 screen.writeStyled("a", .{ .bold = true });
-                screen.writeStyled(" abandoned  ", .{ .dim = true });
-                screen.writeStyled("Esc", .{ .fg = .{ .ansi = 6 }, .bold = true });
-                screen.writeStyled(" cancel", .{ .dim = true });
+                screen.writeStyled(" ○ abandoned · ", Palette.dim);
+                screen.writeStyled("Esc", Palette.accent);
+                screen.writeStyled(" cancel", Palette.dim);
             }
         },
-        .list => {
+        .help => {
+            screen.writeStyled(" Press any key to close help", Palette.dim_italic);
+        },
+        .list, .reader => {
             if (model.status_msg) |msg| {
-                screen.writeStyled(" ", .{});
-                screen.writeStyled(msg, if (model.status_is_error) .{ .fg = .{ .ansi = 1 }, .bold = true } else .{ .fg = .{ .ansi = 2 } });
-            } else {
+                if (model.status_is_error) {
+                    screen.writeStyled(" ✗ ", Palette.err_style);
+                    screen.writeStyled(msg, Palette.err_style);
+                } else {
+                    screen.writeStyled(" ✓ ", Palette.success);
+                    screen.writeStyled(msg, .{ .fg = .{ .ansi = 2 } });
+                }
+                const right_hint = "? help ";
+                const right_w = zooi.displayWidth(right_hint);
+                const msg_end = 3 + zooi.displayWidth(msg);
+                if (msg_end + 3 + right_w <= size.cols) {
+                    screen.move(footer_row, @intCast(size.cols - right_w));
+                    screen.writeStyled("?", Palette.accent);
+                    screen.writeStyled(" help ", Palette.dim);
+                }
+            } else if (model.mode == .list) {
                 drawHintBar(screen, footer_row, size.cols, &list_hints);
-            }
-        },
-        .reader => {
-            if (model.status_msg) |msg| {
-                screen.writeStyled(" ", .{});
-                screen.writeStyled(msg, if (model.status_is_error) .{ .fg = .{ .ansi = 1 }, .bold = true } else .{ .fg = .{ .ansi = 2 } });
             } else {
                 drawHintBar(screen, footer_row, size.cols, &reader_hints);
             }
@@ -993,20 +1599,97 @@ fn renderFooter(screen: *zooi.Screen, model: *const Model) void {
     }
 }
 
-fn styleForStatus(status: []const u8, selected: bool) zooi.Style {
-    if (selected) return .{ .reverse = true, .bold = true };
-    if (std.mem.eql(u8, status, "parked")) return .{ .fg = .{ .ansi = 3 } };
-    if (std.mem.eql(u8, status, "reference")) return .{ .fg = .{ .ansi = 6 } };
-    if (std.mem.eql(u8, status, "abandoned")) return .{ .dim = true };
-    return .{};
+// ---------------------------------------------------------------------------
+// Drawing helpers
+// ---------------------------------------------------------------------------
+
+fn drawHorizontalRule(screen: *zooi.Screen, row: u16, start_col: u16, width: u16) void {
+    screen.move(row, start_col);
+    var c: u16 = 0;
+    while (c < width) : (c += 1) {
+        screen.writeStyled("─", Palette.rule);
+    }
 }
 
-fn drawHorizontalRule(screen: *zooi.Screen, row: u16, cols: u16) void {
-    screen.move(row, 0);
-    const style: zooi.Style = .{ .dim = true };
-    var c: u16 = 0;
-    while (c < cols) : (c += 1) {
-        screen.writeStyled("─", style);
+fn drawVerticalRule(screen: *zooi.Screen, col: u16, top_row: u16, bottom_row: u16) void {
+    var r = top_row;
+    while (r < bottom_row) : (r += 1) {
+        screen.move(r, col);
+        screen.writeStyled("│", Palette.rule);
+    }
+}
+
+fn drawScrollbar(
+    screen: *zooi.Screen,
+    col: u16,
+    top_row: u16,
+    track_h: usize,
+    offset: usize,
+    visible: usize,
+    total: usize,
+) void {
+    if (track_h == 0 or total <= visible) return;
+    const thumb_h: usize = @max(@as(usize, 1), (track_h * visible) / total);
+    const max_off = total - visible;
+    const thumb_top: usize = if (max_off == 0) 0 else (offset * (track_h - thumb_h)) / max_off;
+
+    for (0..track_h) |i| {
+        screen.move(top_row + @as(u16, @intCast(i)), col);
+        if (i >= thumb_top and i < thumb_top + thumb_h) {
+            screen.writeStyled("┃", Palette.accent_soft);
+        } else {
+            screen.writeStyled("│", Palette.rule);
+        }
+    }
+}
+
+fn writeClipped(screen: *zooi.Screen, text: []const u8, style: zooi.Style, max_cols: usize) usize {
+    if (max_cols == 0 or text.len == 0) return 0;
+    const text_w = zooi.displayWidth(text);
+    if (text_w <= max_cols) {
+        screen.writeStyled(text, style);
+        return text_w;
+    }
+    var iter = zooi.wrap.iterator(text, max_cols, .cell) catch {
+        const n = @min(text.len, max_cols);
+        screen.writeStyled(text[0..n], style);
+        return n;
+    };
+    if (iter.next()) |frag| {
+        if (frag.kind == .replacement) {
+            screen.writeStyled("?", style);
+            return 1;
+        }
+        screen.writeStyled(text[frag.start..frag.end], style);
+        return frag.columns;
+    }
+    return 0;
+}
+
+fn writeTruncated(screen: *zooi.Screen, text: []const u8, width: usize, style: zooi.Style) void {
+    if (width == 0 or text.len == 0) return;
+    const text_w = zooi.displayWidth(text);
+    if (text_w <= width) {
+        screen.writeStyled(text, style);
+        return;
+    }
+    const target_w = if (width > 1) width - 1 else width;
+    var iter = zooi.wrap.iterator(text, target_w, .cell) catch {
+        screen.writeStyled(text[0..@min(text.len, width)], style);
+        return;
+    };
+    var written_w: usize = 0;
+    if (iter.next()) |frag| {
+        if (frag.kind == .replacement) {
+            screen.writeStyled("?", style);
+            written_w = 1;
+        } else {
+            screen.writeStyled(text[frag.start..frag.end], style);
+            written_w = frag.columns;
+        }
+    }
+    if (width > 1 and written_w < width) {
+        screen.writeStyled("…", style);
     }
 }
 
@@ -1022,7 +1705,6 @@ fn writePadded(screen: *zooi.Screen, text: []const u8, width: usize, style: zooi
         return;
     }
 
-    // Truncate cleanly with ellipsis when wider than column width.
     const target_w = if (width > 1) width - 1 else width;
     var iter = zooi.wrap.iterator(text, target_w, .cell) catch {
         screen.writeStyled(text[0..@min(text.len, width)], style);
@@ -1034,8 +1716,7 @@ fn writePadded(screen: *zooi.Screen, text: []const u8, width: usize, style: zooi
             screen.writeStyled("?", style);
             written_w = 1;
         } else {
-            const slice = text[frag.start..frag.end];
-            screen.writeStyled(slice, style);
+            screen.writeStyled(text[frag.start..frag.end], style);
             written_w = frag.columns;
         }
     }
@@ -1048,19 +1729,9 @@ fn writePadded(screen: *zooi.Screen, text: []const u8, width: usize, style: zooi
     }
 }
 
-fn writeRightAligned(screen: *zooi.Screen, text: []const u8, width: usize, style: zooi.Style) void {
-    if (width == 0) return;
-    const text_w = zooi.displayWidth(text);
-    if (text_w < width) {
-        var pad = width - text_w;
-        while (pad > 0) : (pad -= 1) {
-            screen.writeStyled(" ", style);
-        }
-        screen.writeStyled(text, style);
-        return;
-    }
-    writePadded(screen, text, width, style);
-}
+// ---------------------------------------------------------------------------
+// Data & formatting helpers
+// ---------------------------------------------------------------------------
 
 fn formatHumanSize(buf: []u8, n_in: i64) []const u8 {
     const n: u64 = if (n_in > 0) @intCast(n_in) else 0;
@@ -1161,7 +1832,6 @@ fn resolveAgentStoreDir(allocator: Allocator, dir_override: ?[]const u8) ![]u8 {
 }
 
 fn detectGitPocket(allocator: Allocator) ?[]u8 {
-    // Walk up from cwd looking for a `.git` entry; use that directory's basename.
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const cwd_len = stash.runtime.cwd().realPath(stash.runtime.process_io, &path_buf) catch return null;
     var current: []const u8 = path_buf[0..cwd_len];
@@ -1234,7 +1904,6 @@ fn readEntryBody(gpa: Allocator, store: *const Store, id: []const u8) !struct { 
     while (true) {
         const remaining = max_reader_bytes - out.items.len;
         if (remaining == 0) {
-            // Check if there is at least 1 more byte.
             const extra = try stash.runtime.fileRead(file, buf[0..1]);
             if (extra > 0) truncated = true;
             break;
@@ -1245,6 +1914,24 @@ fn readEntryBody(gpa: Allocator, store: *const Store, id: []const u8) !struct { 
         try out.appendSlice(gpa, buf[0..n]);
     }
     return .{ .body = try out.toOwnedSlice(gpa), .truncated = truncated };
+}
+
+fn syncSplitPreview(gpa: Allocator, store: *const Store, model: *Model, size: zooi.Size) !void {
+    if (model.isInReader() or !splitPreviewActive(model, size)) return;
+    const sel_idx = model.selectedItemIndex() orelse {
+        model.preview.clear(gpa);
+        return;
+    };
+    if (model.preview.item_idx == sel_idx) {
+        try model.ensurePreviewWrapped(size.cols);
+        return;
+    }
+    const id = model.items.items[sel_idx].id;
+    if (readEntryBody(gpa, store, id)) |res| {
+        try model.setPreviewContent(sel_idx, res.body, res.truncated, size.cols);
+    } else |_| {
+        model.preview.clear(gpa);
+    }
 }
 
 fn usage() u8 {
@@ -1328,6 +2015,7 @@ pub fn main(init: std.process.Init) !void {
         defer ui.deinit();
 
         try model.applyFilters(listVisibleRows(ui.size()));
+        try syncSplitPreview(gpa, &store, &model, ui.size());
         render(ui.screen(), &model);
         try ui.screen().present();
 
@@ -1367,7 +2055,7 @@ pub fn main(init: std.process.Init) !void {
                             defer op_arena.deinit();
                             if (store.removeId(op_arena.allocator(), id)) |_| {
                                 try model.removeEntryAt(item_idx, detected_pocket, listVisibleRows(ui.size()));
-                                model.setStatusMessage(false, "Deleted {s}", .{short_id});
+                                model.setStatusMessage(false, "deleted {s}", .{short_id});
                             } else |err| {
                                 model.setStatusMessage(true, "Delete failed: {s}", .{@errorName(err)});
                             }
@@ -1382,7 +2070,7 @@ pub fn main(init: std.process.Init) !void {
                             defer op_arena.deinit();
                             if (store.setAttr(op_arena.allocator(), id, "status", req.status)) |_| {
                                 try model.updateEntryStatus(req.item_idx, req.status, listVisibleRows(ui.size()));
-                                model.setStatusMessage(false, "{s} -> {s}", .{ short_id, req.status });
+                                model.setStatusMessage(false, "{s} → {s}", .{ short_id, req.status });
                             } else |err| {
                                 model.setStatusMessage(true, "Status update failed: {s}", .{@errorName(err)});
                             }
@@ -1396,8 +2084,10 @@ pub fn main(init: std.process.Init) !void {
             }
 
             if (running) {
-                if (model.mode == .reader) {
+                if (model.isInReader()) {
                     try model.ensureReaderWrapped(ui.size().cols);
+                } else {
+                    try syncSplitPreview(gpa, &store, &model, ui.size());
                 }
                 render(ui.screen(), &model);
                 try ui.screen().present();
@@ -1434,7 +2124,7 @@ fn makeTestEntry(
         .status = try gpa.dupe(u8, status),
         .name = try gpa.dupe(u8, name),
         .agent = try gpa.dupe(u8, agent),
-        .preview = try gpa.dupe(u8, name),
+        .preview = try gpa.dupe(u8, "Summary preview snippet for entry"),
         .size = 128,
     };
 }
@@ -1452,7 +2142,7 @@ fn makeTestModel(gpa: Allocator) !Model {
     return model;
 }
 
-test "list navigation, filtering, and print short id" {
+test "list navigation, filtering, help overlay, and print short id" {
     const gpa = testing.allocator;
     var model = try makeTestModel(gpa);
     defer model.deinit();
@@ -1460,7 +2150,13 @@ test "list navigation, filtering, and print short id" {
     const size: zooi.Size = .{ .rows = 20, .cols = 90 };
     try testing.expectEqual(@as(usize, 2), model.filtered.items.len);
 
-    // Move down to second item and press 'c' to print short ID
+    // Toggle help overlay and dismiss
+    _ = try update(&model, .{ .key = .{ .character = '?' } }, size);
+    try testing.expectEqual(Mode.help, model.mode);
+    _ = try update(&model, .{ .key = .escape }, size);
+    try testing.expectEqual(Mode.list, model.mode);
+
+    // Move down to second item and open/close reader
     _ = try update(&model, .{ .key = .down }, size);
     const open_act = try update(&model, .{ .key = .right }, size);
     switch (open_act) {
@@ -1515,14 +2211,12 @@ test "delete confirmation and status picker actions" {
 
     const size: zooi.Size = .{ .rows = 20, .cols = 90 };
 
-    // Cancel delete with 'n'
     _ = try update(&model, .{ .key = .{ .character = 'd' } }, size);
     try testing.expectEqual(Mode.confirm_delete, model.mode);
     const cancel_act = try update(&model, .{ .key = .{ .character = 'n' } }, size);
     try testing.expectEqual(Action.none, cancel_act);
     try testing.expectEqual(Mode.list, model.mode);
 
-    // Confirm delete with 'y'
     _ = try update(&model, .{ .key = .{ .character = 'd' } }, size);
     const del_act = try update(&model, .{ .key = .{ .character = 'y' } }, size);
     switch (del_act) {
@@ -1530,7 +2224,6 @@ test "delete confirmation and status picker actions" {
         else => return error.TestUnexpectedResult,
     }
 
-    // Pick status -> reference
     _ = try update(&model, .{ .key = .{ .character = 's' } }, size);
     try testing.expectEqual(Mode.pick_status, model.mode);
     const st_act = try update(&model, .{ .key = .{ .character = 'r' } }, size);
@@ -1543,7 +2236,7 @@ test "delete confirmation and status picker actions" {
     }
 }
 
-test "render list and reader frames into zooi.Screen" {
+test "render 2-line cards, split preview, and editorial markdown reader" {
     const gpa = testing.allocator;
     var model = try makeTestModel(gpa);
     defer model.deinit();
@@ -1551,36 +2244,79 @@ test "render list and reader frames into zooi.Screen" {
     const fd = try std.posix.openatZ(std.posix.AT.FDCWD, "/dev/null", .{ .ACCMODE = .WRONLY }, 0);
     defer _ = std.posix.system.close(fd);
 
-    var screen = zooi.Screen.init(gpa, fd, .{ .rows = 12, .cols = 80 });
-    defer screen.deinit();
+    // 1. Narrow screen: 2-line cards with accent rail (no reverse slab)
+    {
+        var screen = zooi.Screen.init(gpa, fd, .{ .rows = 16, .cols = 80 });
+        defer screen.deinit();
 
-    render(&screen, &model);
-    try screen.present();
+        render(&screen, &model);
+        try screen.present();
 
-    // First row should start with " stash-context"
-    const cell = zooi.testing.inspectCell(&screen, 0, 1).?;
-    try testing.expectEqualStrings("s", cell.text);
-    try testing.expect(cell.style.bold);
+        const header_cell = zooi.testing.inspectCell(&screen, 0, 1).?;
+        try testing.expectEqualStrings("s", header_cell.text);
+        try testing.expect(header_cell.style.bold);
 
-    // Selected row (row 3) should be reverse-highlighted; row 4 leading spaces must not inherit reverse
-    const sel_cell = zooi.testing.inspectCell(&screen, 3, 1).?;
-    try testing.expectEqualStrings(">", sel_cell.text);
-    try testing.expect(sel_cell.style.reverse);
-    const next_row_cell = zooi.testing.inspectCell(&screen, 4, 1).?;
-    try testing.expect(!next_row_cell.style.reverse);
+        // Selected card (row 2 & 3) has cyan accent rail '▎' and no reverse
+        const rail1 = zooi.testing.inspectCell(&screen, 2, 0).?;
+        try testing.expectEqualStrings("▎", rail1.text);
+        try testing.expect(!rail1.style.reverse);
+        const rail2 = zooi.testing.inspectCell(&screen, 3, 0).?;
+        try testing.expectEqualStrings("▎", rail2.text);
 
-    // Switch to reader and render
-    const body = try gpa.dupe(u8, "# Heading\nFirst line of body text.");
-    try model.setReaderContent(0, body, false, 80);
-    render(&screen, &model);
-    try screen.present();
+        // Unselected second card starts at row 5 (pitch 3 on rows >= 16)
+        const card2_rail = zooi.testing.inspectCell(&screen, 5, 0).?;
+        try testing.expectEqualStrings(" ", card2_rail.text);
+    }
 
-    const h_cell = zooi.testing.inspectCell(&screen, 3, 1).?;
-    try testing.expectEqualStrings("#", h_cell.text);
-    try testing.expect(h_cell.style.bold);
-    const body_cell = zooi.testing.inspectCell(&screen, 4, 1).?;
-    try testing.expectEqualStrings("F", body_cell.text);
-    try testing.expect(!body_cell.style.bold);
+    // 2. Wide screen (>= 100 cols): split preview renders vertical divider and markdown preview
+    {
+        var screen = zooi.Screen.init(gpa, fd, .{ .rows = 20, .cols = 120 });
+        defer screen.deinit();
+
+        const md = try gpa.dupe(u8, "# Title\n## Findings\n- Use `stash-ctx` for **clean** approvals\n> Quote line\n```zig\nconst x = 1;\n```\n");
+        try model.setPreviewContent(0, md, false, 120);
+
+        render(&screen, &model);
+        try screen.present();
+
+        const div_col = splitLeftWidth(120);
+        const div_cell = zooi.testing.inspectCell(&screen, 3, div_col).?;
+        try testing.expectEqualStrings("│", div_cell.text);
+    }
+
+    // 3. Full-screen editorial reader with Markdown + status feedback
+    {
+        var screen = zooi.Screen.init(gpa, fd, .{ .rows = 20, .cols = 100 });
+        defer screen.deinit();
+
+        const body = try gpa.dupe(u8, "# Main Heading\n- First **bold** bullet\n> Quoted note\n");
+        try model.setReaderContent(0, body, false, 100);
+        model.setStatusMessage(false, "WVE1PGSD → reference", .{});
+
+        render(&screen, &model);
+        try screen.present();
+
+        const content_w = readerContentWidth(100);
+        const margin = readerLeftMargin(100, content_w);
+
+        // H1 strips '# ' and styles bold + underline
+        const h1_cell = zooi.testing.inspectCell(&screen, 3, margin).?;
+        try testing.expectEqualStrings("M", h1_cell.text);
+        try testing.expect(h1_cell.style.bold);
+        try testing.expect(h1_cell.style.underline);
+
+        // Bullet renders '•'
+        const bullet_cell = zooi.testing.inspectCell(&screen, 4, margin).?;
+        try testing.expectEqualStrings("•", bullet_cell.text);
+
+        // Blockquote renders '▎'
+        const quote_cell = zooi.testing.inspectCell(&screen, 5, margin).?;
+        try testing.expectEqualStrings("▎", quote_cell.text);
+
+        // Footer shows ✓ status feedback
+        const ok_cell = zooi.testing.inspectCell(&screen, 19, 1).?;
+        try testing.expectEqualStrings("✓", ok_cell.text);
+    }
 }
 
 test "formatRelativeAge handles timestamps" {
