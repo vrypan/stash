@@ -2,6 +2,23 @@
 
 All notable changes to `stash` are documented in this file.
 
+## 0.12.1
+
+- Add `stash-context-tui`: an interactive terminal UI (built with `zooi`) for
+  browsing, filtering, searching, reading, updating status, and deleting
+  entries in the shared agent store (`STASH_AGENTS_DIR` /
+  `~/.local/share/stash-agents`), featuring 2-line cards, a responsive split
+  preview pane on wide terminals, Markdown rendering, a `?` keybindings
+  overlay, and transient action feedback.
+- Bundle `stash-context-tui` in GitHub release archives, the Homebrew formula,
+  and `make install`.
+- Add `stash-ctx` shell wrapper in `stash-context/` pinning `STASH_DIR` to the
+  shared agent store for clean, auto-approvable agent commands, and update
+  `stash-context/SKILL.md`, `INSTALL.md`, and `README.md` to use it.
+- Update `stash-context/INSTALL.md` to include descriptive hook labels
+  (`statusMessage` / `name`) for Codex, Claude Code, and Gemini CLI
+  pre-compaction hooks.
+
 ## 0.12.0
 
 - **Breaking:** Stashing a file now requires `stash push <FILE>` (bare `stash`

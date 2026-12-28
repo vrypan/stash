@@ -1,6 +1,6 @@
 .{
     .name = .stash,
-    .version = "0.12.0",
+    .version = "0.12.1",
     .dependencies = .{
         .zecli = .{
             .url = "git+https://github.com/vrypan/zecli.git#c64744a82b9481983de2caf1c5e8a168d9ec7562",
