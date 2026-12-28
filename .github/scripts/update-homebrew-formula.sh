@@ -123,6 +123,7 @@ class Stash < Formula
     bin.install "stash"
     bin.install "stash-completion"
     bin.install "stash-bookmark"
+    bin.install "stash-context-tui"
     pkgshare.install "scripts" if Dir.exist?("scripts")
     (bash_completion/"stash").write Utils.safe_popen_read(bin/"stash-completion", "bash")
     (zsh_completion/"_stash").write Utils.safe_popen_read(bin/"stash-completion", "zsh")
