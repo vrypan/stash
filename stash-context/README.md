@@ -1,6 +1,6 @@
 # `stash-context`
 
-An agent-agnostic skill and helper script for parking exploratory conversations into `stash`—so you can rewind or compact your active chat without losing the work—and optionally auto-stashing raw transcripts before compaction.
+An agent-agnostic skill and helper scripts for parking exploratory conversations into `stash`—so you can rewind or compact your active chat without losing the work—and optionally auto-stashing raw transcripts before compaction.
 
 Everything is stored in a dedicated shared agent store (`~/.local/share/stash-agents`, overridable via `STASH_AGENTS_DIR`) so agent entries stay out of your personal `~/.stash` while remaining shared across all agents you use (Claude Code, Gemini CLI, Codex, Antigravity, etc.).
 
@@ -17,7 +17,7 @@ Instead of a harness-specific install script, let your agent install it using [I
 
 *(If you have a local clone of this repo, you can point your agent at `stash-context/INSTALL.md` instead.)*
 
-The agent will place `SKILL.md` in its native skills directory, optionally install `stash-transcript` on `PATH` and wire a pre-compaction hook if supported, and run an isolated smoke test.
+The agent will install the `stash-ctx` wrapper on `PATH`, place `SKILL.md` in its native skills directory, optionally install `stash-transcript` and wire a pre-compaction hook if supported, and run an isolated smoke test.
 
 ## Usage
 
@@ -41,16 +41,16 @@ The agent distills the tangent (question, key findings with file/line refs, outc
 
 ```bash
 # List parked context for a project
-STASH_DIR=~/.local/share/stash-agents stash ls --pocket my-repo -a kind=context --format '%i  %dh  %a{status}  %a{name}  %p\n'
+stash-ctx ls --pocket my-repo -a kind=context --format '%i  %dh  %a{status}  %a{name}  %p\n'
 
 # Search across all projects
-STASH_DIR=~/.local/share/stash-agents stash grep -i "timeout" -a kind=context
+stash-ctx grep -i "timeout" -a kind=context
 
 # Read an entry
-STASH_DIR=~/.local/share/stash-agents stash cat <id>
+stash-ctx cat <id>
 
 # Prune older auto-saved transcripts
-STASH_DIR=~/.local/share/stash-agents stash rm -a kind=transcript --before @20
+stash-ctx rm -a kind=transcript --before @20
 ```
 
 ## Storage conventions
@@ -66,6 +66,7 @@ STASH_DIR=~/.local/share/stash-agents stash rm -a kind=transcript --before @20
 
 ## Files
 
+- [stash-ctx](stash-ctx) — thin `stash` wrapper pinned to `STASH_AGENTS_DIR` (keeps commands clean and auto-approvable without touching `~/.stash`)
 - [SKILL.md](SKILL.md) — skill instructions loaded by the agent
-- [INSTALL.md](INSTALL.md) — setup prompt for agents to install the skill and optional hook
+- [INSTALL.md](INSTALL.md) — setup prompt for agents to install `stash-ctx`, the skill, and optional hook
 - [stash-transcript](stash-transcript) — standalone CLI and pre-compaction hook helper for stashing session transcripts

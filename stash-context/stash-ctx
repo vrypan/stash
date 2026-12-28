@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# stash-ctx — run `stash` against the shared agent store (never ~/.stash).
+# Uses STASH_AGENTS_DIR (default: ~/.local/share/stash-agents).
+export STASH_DIR="${STASH_AGENTS_DIR:-$HOME/.local/share/stash-agents}"
+exec stash "$@"
