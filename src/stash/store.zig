@@ -132,6 +132,14 @@ pub const Store = struct {
         try self.writeMeta(allocator, id, &meta);
     }
 
+    pub fn removeId(self: *const Store, allocator: Allocator, id: []const u8) !void {
+        try self.removeIds(allocator, &.{id});
+    }
+
+    pub fn removeIds(self: *const Store, allocator: Allocator, ids: []const []const u8) !void {
+        try removeIdsWithPaths(allocator, &self.paths, ids);
+    }
+
     pub fn catId(self: *const Store, allocator: Allocator, id: []const u8, writer: *std.Io.Writer) !void {
         var file = try runtime.cwd().openFile(runtime.process_io, try self.dataPath(allocator, id), .{});
         defer file.close(runtime.process_io);
@@ -808,7 +816,12 @@ pub fn removeId(allocator: Allocator, id: []const u8) !void {
 pub fn removeIds(allocator: Allocator, ids: []const []const u8) !void {
     if (ids.len == 0) return;
     const p = try basePaths(allocator);
-    const cache_fresh = cacheIsFreshForMutation(allocator, &p);
+    try removeIdsWithPaths(allocator, &p, ids);
+}
+
+fn removeIdsWithPaths(allocator: Allocator, p: *const Paths, ids: []const []const u8) !void {
+    if (ids.len == 0) return;
+    const cache_fresh = cacheIsFreshForMutation(allocator, p);
 
     var data_dir = runtime.cwd().openDir(runtime.process_io, p.data, .{}) catch |err| switch (err) {
         error.FileNotFound => null,
@@ -828,11 +841,11 @@ pub fn removeIds(allocator: Allocator, ids: []const []const u8) !void {
     }
 
     if (cache_fresh) {
-        appendDeltaDel(allocator, &p, ids) catch {
-            invalidateCacheWithPaths(allocator, &p);
+        appendDeltaDel(allocator, p, ids) catch {
+            invalidateCacheWithPaths(allocator, p);
         };
     } else {
-        invalidateCacheWithPaths(allocator, &p);
+        invalidateCacheWithPaths(allocator, p);
     }
 }
 
