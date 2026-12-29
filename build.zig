@@ -11,10 +11,8 @@ pub fn build(b: *std.Build) void {
     const zecli = b.dependency("zecli", .{});
     const cli_mod = zecli.module("cli");
     const completion_lib_mod = zecli.module("completion");
-    const zooi = b.dependency("zooi", .{});
-    const zooi_mod = zooi.module("zooi");
 
-    const stash_mod = b.createModule(.{
+    const stash_mod = b.addModule("stash", .{
         .root_source_file = b.path("src/stash/stash.zig"),
     });
 
@@ -72,23 +70,6 @@ pub fn build(b: *std.Build) void {
     bookmark_exe.root_module.addImport("stash", stash_mod);
     b.installArtifact(bookmark_exe);
 
-    const context_tui_exe = b.addExecutable(.{
-        .name = "stash-context-tui",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/context_tui_main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .strip = strip,
-            .single_threaded = true,
-            .omit_frame_pointer = if (is_release_small) true else null,
-            .unwind_tables = if (is_release_small) .none else null,
-        }),
-    });
-    context_tui_exe.root_module.addOptions("build_options", build_options);
-    context_tui_exe.root_module.addImport("stash", stash_mod);
-    context_tui_exe.root_module.addImport("zooi", zooi_mod);
-    b.installArtifact(context_tui_exe);
-
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
@@ -116,20 +97,7 @@ pub fn build(b: *std.Build) void {
     cmd_test.root_module.addImport("stash", stash_mod);
     const run_cmd_test = b.addRunArtifact(cmd_test);
 
-    const context_tui_test = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/context_tui_main.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    context_tui_test.root_module.addOptions("build_options", build_options);
-    context_tui_test.root_module.addImport("stash", stash_mod);
-    context_tui_test.root_module.addImport("zooi", zooi_mod);
-    const run_context_tui_test = b.addRunArtifact(context_tui_test);
-
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_stash_test.step);
     test_step.dependOn(&run_cmd_test.step);
-    test_step.dependOn(&run_context_tui_test.step);
 }

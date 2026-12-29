@@ -6,15 +6,13 @@
             .url = "git+https://github.com/vrypan/zecli.git#c64744a82b9481983de2caf1c5e8a168d9ec7562",
             .hash = "zecli-0.6.0-j151k8qBBABZFclvToglDn1Ij3X_aOBRZb_qY8-pKcFu",
         },
-        .zooi = .{
-            .url = "git+https://github.com/vrypan/zooi.git?ref=v0.4.1#951fe3973152fba455800117ef1189e6c00a465f",
-            .hash = "zooi-0.4.1-c99W4C2cBAC_SJalqxFuBcC2VLswtFWZwxsx62dzyf12",
-        },
     },
     .minimum_zig_version = "0.17.0",
     .paths = .{
         "build.zig",
+        "build.zig.zon",
         "src",
+        "LICENSE",
     },
     .fingerprint = 0x92633881df9f61df,
 }

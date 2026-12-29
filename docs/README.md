@@ -24,7 +24,7 @@ This directory contains the main `stash` documentation.
 
 ## AI Agent Integration
 
-- [stash-context](../stash-context/README.md)
+- [stash-context](https://github.com/vrypan/stash-context)
   Agent-agnostic skill and hook for parking and recalling session context across AI coding agents.
 
 ## Shell Setup and Scripts

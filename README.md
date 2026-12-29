@@ -34,7 +34,7 @@ wve1pgsd     12B  Apr 11 05:08           hello world
 
 ## AI Agent Integration
 
-[`stash-context`](stash-context/README.md) is an agent-agnostic skill and helper script for coding agents (Claude Code, Gemini CLI, Codex, Antigravity, etc.):
+[`stash-context`](https://github.com/vrypan/stash-context) is an agent-agnostic skill, helper script, and TUI for coding agents (Claude Code, Gemini CLI, Codex, Antigravity, etc.):
 
 - **Park explorations** into a shared agent store (`~/.local/share/stash-agents`) before rewinding or compacting your chat, keeping your personal `~/.stash` clean.
 - **Recall context** later in any session or across different agents.
@@ -42,7 +42,7 @@ wve1pgsd     12B  Apr 11 05:08           hello world
 
 To install it, paste this into your coding agent:
 
-> Read `https://raw.githubusercontent.com/vrypan/stash/main/stash-context/INSTALL.md` and install `stash-context` for this harness.
+> Read `https://raw.githubusercontent.com/vrypan/stash-context/main/INSTALL.md` and install `stash-context` for this harness.
 
 ## Quick Installation
 
@@ -74,7 +74,7 @@ For bash, zsh, and fish completions, see [docs/completion.md](docs/completion.md
 | [Examples](docs/examples.md) | End-to-end workflows, [config snapshots](docs/stash-config-files.md), and [`stash tee` vs `tee`](docs/stash-vs-tee.md) |
 | [Shell Completion](docs/completion.md) | Tab completion setup for bash, zsh, and fish |
 | [Scripts & Integrations](scripts/README.md) | Starship prompt, `fzf`, `rg`, SSH sync (`rstash`, `stash-copy`), `stash-bookmark`, and pocket switching |
-| [`stash-context`](stash-context/README.md) | AI agent skill and hook for parking and recalling session context |
+| [`stash-context`](https://github.com/vrypan/stash-context) | AI agent skill, hook, and TUI for parking and recalling session context |
 | [Benchmarks](tests/benchmarks/README.md) | Running the CLI performance benchmark suite |
 
 ---
