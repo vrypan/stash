@@ -34,15 +34,19 @@ wve1pgsd     12B  Apr 11 05:08           hello world
 
 ## AI Agent Integration
 
-[`stash-context`](https://github.com/vrypan/stash-context) is an agent-agnostic skill, helper script, and TUI for coding agents (Claude Code, Gemini CLI, Codex, Antigravity, etc.):
+[`stash-context`](https://github.com/vrypan/stash-context) is a companion project providing an agent-agnostic skill, helper scripts, and terminal UI for coding agents (Claude Code, Gemini CLI, Codex, Antigravity, etc.):
 
 - **Park explorations** into a shared agent store (`~/.local/share/stash-agents`) before rewinding or compacting your chat, keeping your personal `~/.stash` clean.
-- **Recall context** later in any session or across different agents.
+- **Recall context** later in any session or across different agents, or browse it interactively with `stash-context-tui`.
 - **Auto-stash transcripts** before compaction via an optional pre-compaction hook.
 
-To install it, paste this into your coding agent:
+Install with Homebrew (includes `stash-context-tui`, `stash-ctx`, and `stash-transcript`):
 
-> Read `https://raw.githubusercontent.com/vrypan/stash-context/main/INSTALL.md` and install `stash-context` for this harness.
+```sh
+brew install vrypan/tap/stash-context
+```
+
+Then wire up the skill in your coding agent, or install the skill and scripts directly via your agent—see [`vrypan/stash-context`](https://github.com/vrypan/stash-context) for details.
 
 ## Quick Installation
 
