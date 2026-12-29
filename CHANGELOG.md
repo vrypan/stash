@@ -2,6 +2,17 @@
 
 All notable changes to `stash` are documented in this file.
 
+## 0.13.0
+
+- Export the core `stash` package (`src/stash/stash.zig`) as a public Zig
+  library module (`stash`) for downstream Zig consumers, and include
+  `build.zig.zon` and `LICENSE` in package `.paths`.
+- Extract `stash-context` (`SKILL.md`, `INSTALL.md`, `stash-ctx`,
+  `stash-transcript`, and `stash-context-tui`) into a dedicated repository
+  (`vrypan/stash-context`), dropping the `zooi` dependency and removing
+  `stash-context-tui` from `stash` release archives, Homebrew formula, and
+  `make install`.
+
 ## 0.12.1
 
 - Add `stash-context-tui`: an interactive terminal UI (built with `zooi`) for
